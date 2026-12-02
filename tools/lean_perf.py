@@ -8,8 +8,8 @@ Runs `lean -j1 -DElab.async=false` (plus the `leanOptions` of lakefile.toml) wit
 kernel.perf_event_paranoid = 2, which forbids kernel samples: hence `:u` (user space only; perf 6.1 does not fall back to it). libleanshared ships with symbols, so the kernel's C++ functions show by name.
 
 Without `perf` on the host, `--container IMAGE` (built from tools/perf/Containerfile) runs perf in a container, with the
-toolchain and PROJECT mounted read-only at their host paths and `--security-opt seccomp=unconfined` so that perf_event_open is
-allowed. The imports must be built (`lake build`) first.
+toolchain and PROJECT mounted read-only at their host paths, with `--security-opt seccomp=unconfined --cap-add PERFMON` so that
+perf_event_open is allowed. The imports must be built (`lake build`) first.
 """
 import argparse
 import os
@@ -58,7 +58,7 @@ def main():
     record = ["record", "-e", "cpu-clock:u", "-F", str(a.freq), "-g", "-o", str(data), "--", *lean]
     if a.container:
         mounts = sorted({str(prefix), str(project), *(p for p in lean_path.split(":") if p and not p.startswith(str(project)))})
-        perf = [a.runtime, "run", "--rm", "--network=none", "--security-opt", "seccomp=unconfined", "-e", f"LEAN_PATH={lean_path}",
+        perf = [a.runtime, "run", "--rm", "--network=none", "--security-opt", "seccomp=unconfined", "--cap-add", "PERFMON", "-e", f"LEAN_PATH={lean_path}",
                 "-w", str(project), *(x for m in mounts for x in ("-v", f"{m}:{m}:ro")), "-v", f"{out}:{out}", a.container, "perf"]
     elif shutil.which("perf"):
         perf = ["perf"]
