@@ -4,6 +4,7 @@ FROM debian:bookworm-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends linux-perf \
  && rm -rf /var/lib/apt/lists/*
-# Debian installs perf as perf_<kernel version>; expose it as perf.
-RUN ln -sf "$(ls /usr/bin/perf_* | sort -V | tail -1)" /usr/local/bin/perf && perf --version
+# bookworm's linux-perf diverts the old version-dispatching wrapper and installs perf itself as /usr/bin/perf; older
+# releases install perf_<version> behind that wrapper, which refuses a host kernel of another version. Use the binary.
+RUN p="$(ls /usr/bin/perf_* 2>/dev/null | sort -V | tail -1)"; if [ -n "$p" ]; then ln -sf "$p" /usr/local/bin/perf; fi; perf --version
 ENTRYPOINT []
