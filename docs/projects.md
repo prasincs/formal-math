@@ -21,3 +21,13 @@ Module names carry the project's prefix, so that a project can depend on another
 3. A second kernel: `tools/nanoda_check.py`, with controls that change what is claimed. All must be rejected.
 4. Sources from elsewhere are scanned for code that runs during a build before they are built, and are built in a container without network.
 5. The README says what the result rests on. A theorem that depends on an unreviewed proof says so in its first paragraph.
+
+# When a file is slow
+
+[profiling.md](profiling.md): per-declaration times with `tools/lean_profile.py`, native profiles with `tools/lean_perf.py`, and
+native evaluation of kernel-oriented definitions with `tools/lean_twin.py`.
+
+# A dependency that takes long to build
+
+[dep-cache.md](dep-cache.md): `tools/dep_cache.py` restores its build outputs from a hash-pinned archive. For development only:
+item 2 of "Before a project is listed" is still a build from source.

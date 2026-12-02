@@ -1,0 +1,56 @@
+name: dep-cache-publish
+
+# Manual: build a dependency from source, check the archive as in dep-cache.yml, and attach it to a release. The SHA-256 goes
+# into <project>/dep-cache.json by hand, in a reviewed commit. Only the last step gets the write token; the checkout keeps no
+# credentials, so the dependency's build (which runs its own code) cannot use it.
+
+on:
+  workflow_dispatch:
+    inputs:
+      project:
+        description: project folder
+        default: orbit-closure
+      package:
+        description: dependency to cache
+        default: vp-vnp
+      target:
+        description: target that must be up to date after restoring
+        default: OrbitMain
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install elan
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/v4.0.0/elan-init.sh -o /tmp/elan-init.sh
+          sh /tmp/elan-init.sh -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Build, pack, restore at another path
+        env:
+          PROJECT: ${{ inputs.project }}
+          PACKAGE: ${{ inputs.package }}
+          TARGET: ${{ inputs.target }}
+        run: |
+          tools/dep_cache_ci.sh "$PROJECT" "$PACKAGE" "$TARGET" "$RUNNER_TEMP/dep-cache" | tee "$RUNNER_TEMP/out.txt"
+          rev=$(python3 -c "import json, os; print(next(p['rev'][:12] for p in json.load(open(os.environ['PROJECT'] + '/lake-manifest.json'))['packages'] if p['name'].strip('«»') == os.environ['PACKAGE']))")
+          echo "TAG=dep-cache-$PROJECT-$PACKAGE-$rev-$(sed 's/.*://' "$PROJECT/lean-toolchain")" >> "$GITHUB_ENV"
+          echo "SHA=$(tail -1 "$RUNNER_TEMP/out.txt")" >> "$GITHUB_ENV"
+
+      - name: Attach to a release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PACKAGE: ${{ inputs.package }}
+        run: |
+          gh release create "$TAG" "$RUNNER_TEMP/dep-cache/$PACKAGE.tgz" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "$TAG" --notes "Build outputs of $PACKAGE for tools/dep_cache.py. SHA-256: $SHA"
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$PACKAGE.tgz"
+          echo "Pin: \`\"$PACKAGE\": {\"url\": \"$url\", \"sha256\": \"$SHA\"}\`" >> "$GITHUB_STEP_SUMMARY"

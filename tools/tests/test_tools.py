@@ -1,0 +1,143 @@
+"""Smoke tests: each tool on a tiny Lean file, asserting on its real output.
+
+    python3 -m unittest discover -s tools/tests -v        (needs elan, which fetches the fixtures' lean-toolchain)
+
+The perf test runs only with `perf` on PATH or LEAN_PERF_IMAGE set to an image built from tools/perf/Containerfile;
+`.github/workflows/tools.yml` runs it that way on every change to tools/.
+"""
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+TOOLS = pathlib.Path(__file__).resolve().parent.parent
+FIXTURES = pathlib.Path(__file__).resolve().parent / "fixtures"
+sys.path.insert(0, str(TOOLS))
+import lean_profile  # noqa: E402
+import lean_perf  # noqa: E402
+import lean_twin  # noqa: E402
+
+
+def tool(name, *args, cwd):
+    return subprocess.run([sys.executable, str(TOOLS / name), *map(str, args)], cwd=cwd, text=True, capture_output=True)
+
+
+class Fixture(unittest.TestCase):
+    def setUp(self):
+        self.dir = pathlib.Path(tempfile.mkdtemp())
+        shutil.copytree(FIXTURES, self.dir, dirs_exist_ok=True)
+        self.addCleanup(shutil.rmtree, self.dir)
+
+    def lean(self, file):
+        return subprocess.run(["lean", file], cwd=self.dir, text=True, capture_output=True)
+
+
+class Profile(Fixture):
+    def test_ranks_kernel_heavy_theorem_first(self):
+        r = tool("lean_profile.py", self.dir, "Slow.lean", 1, "--json", self.dir / "out.json", cwd=self.dir)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        first = r.stdout.splitlines()[1].split()
+        ms, kernel, line, decl = float(first[0]), float(first[1]), int(first[2]), first[3]
+        self.assertEqual((decl, line), ("collatz_small", 7))  # a command starts at its docstring
+        self.assertGreater(kernel, 0.8 * ms)  # decide +kernel: nearly all of it is the kernel
+        self.assertIn("by_simp", r.stdout)
+        decls = [line.split()[3] for line in r.stdout.splitlines()[1:] if re.match(r"\s+\d+\.\d+\s+\d+\.\d+\s+\d+\s", line)]
+        self.assertEqual(decls.count("wrapped"), 1)  # `set_option .. in`: the wrapper message is not counted again
+        self.assertEqual(len(decls), len(set(decls)))
+        totals = dict((m[2], float(m[1])) for m in re.finditer(r"^\s+(\d+\.\d+)  ([a-z ]+?)(?:  \(kernel\))?$", r.stdout, re.M))
+        self.assertGreater(totals["type checking"], 0.8 * kernel)  # the category total agrees with the attribution
+        self.assertIn("import", totals)
+
+    def test_empty_table_fails(self):
+        r = tool("lean_profile.py", self.dir, "Slow.lean", 10**6, cwd=self.dir)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no [Elab.command] spans", r.stderr)
+
+    def test_lean_error_fails(self):
+        (self.dir / "Bad.lean").write_text("theorem bad : 1 = 2 := rfl\n")
+        r = tool("lean_profile.py", self.dir, "Bad.lean", cwd=self.dir)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("Bad.lean:1", r.stderr)
+
+    def test_aux_names_belong_to_their_declaration(self):
+        for aux, want in [("X._proof_1_k", "X"), ("A.b.match_2", "A.b"), ("f._unsafe_rec", "f"), ("g.eq_1", "g"), ("_example", "_example"),
+                          ("Nat.add_comm", "Nat.add_comm")]:
+            self.assertEqual(lean_profile.owner(aux), want)
+
+    def test_kernel_spans_nested_in_kernel_spans_count_once(self):
+        data = ("[Elab.command] [1.000000] ✅️ theorem t : True := x\n  [Kernel] [0.500000] ✅️ typechecking declarations [t._proof_1]\n"
+                "    [Kernel] [0.400000] ✅️ typechecking declarations [t._proof_1_k]\n  [Kernel] [0.100000] ✅️ typechecking declarations [t]")
+        row = lean_profile.parse_command({"data": data, "pos": {"line": 3}})
+        self.assertEqual(row, {"ms": 1000.0, "kernel_ms": 600.0, "line": 3, "decl": "t"})
+
+
+class Twin(Fixture):
+    EVALS = {"sumK [1,2,3,4]": "10", "choose true 7 (shiftN 1 3)": "7", "choose false 7 (shiftN 1 3)": "8", "mix ⟨5, 2⟩": "7",
+             "mix ⟨2, 5⟩": "9", "shiftN 3 10": "3072"}
+
+    def test_twin_agrees_with_kernel(self):
+        out = self.dir / "twin"
+        args = [x for e in self.EVALS for x in ("--eval", e)]
+        r = tool("lean_twin.py", "KernelCPS.lean", out, *args, "--check", cwd=self.dir)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertEqual(dict(line.split(" = ") for line in r.stdout.splitlines()), self.EVALS)
+        self.assertIn("kernel agrees on all 6 values", r.stderr)
+        twin = (out / "Twin.lean").read_text()
+        self.assertNotRegex(twin, re.compile(r"\.rec\b|motive := fun _ => \(?Nat|^theorem|^example|^#eval|noncomputable", re.M))
+        self.assertIn("@[macro_inline] def Pair.twinRec", twin)
+        # the check is not vacuous: the kernel rejects a wrong value
+        check = (out / "Check.lean").read_text().replace("= (3072) :=", "= (3073) :=")
+        (self.dir / "Wrong.lean").write_text(check)
+        self.assertNotEqual(self.lean("Wrong.lean").returncode, 0)
+
+    def test_native_twin_runs_where_interpreter_aborts(self):
+        n = 3_000_000
+        (self.dir / "Deep.lean").write_text((self.dir / "KernelCPS.lean").read_text() + f"\n#eval sumC (List.replicate {n} 1) id\n")
+        interp = subprocess.run(["lean", "--tstack=4000000", "Deep.lean"], cwd=self.dir, text=True, capture_output=True)
+        self.assertIn("deep recursion was detected at 'interpreter'", interp.stdout + interp.stderr)
+        r = tool("lean_twin.py", "KernelCPS.lean", self.dir / "twin", "--eval", f"sumC (List.replicate {n} 1) id", "--eval",
+                 f"sumK (List.replicate {n} 1)", cwd=self.dir)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([line.split(" = ")[1] for line in r.stdout.splitlines()], [str(n), str(n)])
+
+    def test_motive_is_dropped_with_balanced_parens(self):
+        used = set()
+        out = lean_twin.rewrite("Foo.Bar.rec (motive := fun (x : (A × B)) => (C x)) (f (g y)) t", used)
+        self.assertEqual(out, "Foo.Bar.twinRec (f (g y)) t")
+        self.assertEqual(used, {"Foo.Bar"})
+        self.assertEqual(lean_twin.rewrite("x.recOn Nat.rec_aux", set()), "x.recOn Nat.rec_aux")
+
+    def test_non_core_import_is_refused(self):
+        with self.assertRaises(SystemExit) as e:
+            lean_twin.make_twin("import Mathlib\ndef x := 1\n")
+        self.assertIn("Mathlib", str(e.exception))
+
+
+class PerfReport(unittest.TestCase):
+    def test_template_arguments_elided(self):
+        self.assertEqual(lean_perf.short("std::__1::__hash_table<std::__1::pair<a, b<c>>, d>::find<lean::expr>"), "std::__1::__hash_table<…>::find<…>")
+        self.assertEqual(lean_perf.short("f[abi:ne220104]<int>"), "f<…>")
+
+
+@unittest.skipUnless(shutil.which("perf") or os.environ.get("LEAN_PERF_IMAGE"), "needs perf on PATH or LEAN_PERF_IMAGE")
+class Perf(Fixture):
+    def test_kernel_symbols_in_report(self):
+        image = os.environ.get("LEAN_PERF_IMAGE")
+        r = tool("lean_perf.py", self.dir, "Slow.lean", "--out", self.dir / "perf", *(["--container", image] if image else []), cwd=self.dir)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self_part = r.stdout.split("inclusive")[0]
+        rows = re.findall(r"^\s+(\d+\.\d+)  (\S+)\s+(.+)$", self_part, re.M)
+        self.assertTrue(rows, r.stdout)
+        self.assertTrue(any("libleanshared" in dso and "lean::" in sym for _, dso, sym in rows), r.stdout)
+        inclusive = re.findall(r"^\s+(\d+\.\d+)  ", r.stdout.split("inclusive")[1], re.M)
+        # call chains are unwound: callers (main, the frontend) cover most samples, far above any single leaf
+        self.assertGreater(max(map(float, inclusive)), 50.0, r.stdout)
+        self.assertGreater(max(map(float, inclusive)), 2 * max(float(p) for p, _, _ in rows), r.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -7,3 +7,5 @@
 */paper/*.fdb_latexmk
 */paper/*.synctex.gz
 */paper/*.pdf
+__pycache__/
+perf-out/

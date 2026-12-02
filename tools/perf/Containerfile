@@ -1,0 +1,10 @@
+# perf for profiling a Lean toolchain mounted from the host at its own path (see tools/lean_perf.py).
+#   docker build -t lean-perf -f tools/perf/Containerfile tools/perf
+FROM debian:bookworm-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends linux-perf \
+ && rm -rf /var/lib/apt/lists/*
+# bookworm's linux-perf diverts the old version-dispatching wrapper and installs perf itself as /usr/bin/perf; older
+# releases install perf_<version> behind that wrapper, which refuses a host kernel of another version. Use the binary.
+RUN p="$(ls /usr/bin/perf_* 2>/dev/null | sort -V | tail -1)"; if [ -n "$p" ]; then ln -sf "$p" /usr/local/bin/perf; fi; perf --version
+ENTRYPOINT []
