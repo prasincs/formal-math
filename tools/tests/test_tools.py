@@ -2,7 +2,8 @@
 
     python3 -m unittest discover -s tools/tests -v        (needs elan, which fetches the fixtures' lean-toolchain)
 
-The perf test runs only with `perf` on PATH or LEAN_PERF_IMAGE set to an image built from tools/perf/Containerfile.
+The perf test runs only with `perf` on PATH or LEAN_PERF_IMAGE set to an image built from tools/perf/Containerfile;
+`.github/workflows/tools.yml` runs it that way on every change to tools/.
 """
 import os
 import pathlib

@@ -1,0 +1,43 @@
+name: tools
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "tools/**"
+      - ".github/workflows/tools.yml"
+  pull_request:
+    paths:
+      - "tools/**"
+      - ".github/workflows/tools.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install elan (the fixtures' lean-toolchain is fetched on first use)
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/v4.0.0/elan-init.sh -o /tmp/elan-init.sh
+          sh /tmp/elan-init.sh -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Build the perf container
+        run: docker build -t lean-perf -f tools/perf/Containerfile tools/perf
+
+      - name: Allow user-space perf sampling (paranoid 2, as documented)
+        run: sudo sysctl -w kernel.perf_event_paranoid=2
+
+      - name: Smoke tests, perf included
+        env:
+          LEAN_PERF_IMAGE: lean-perf
+        run: python3 -m unittest discover -s tools/tests -v
+
+      - name: Show a perf report
+        working-directory: tools/tests/fixtures
+        run: python3 ../../lean_perf.py . Slow.lean --container lean-perf --out /tmp/perf-out --top 15
