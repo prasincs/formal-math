@@ -3,9 +3,9 @@
     python3 tools/lean_perf.py PROJECT FILE [--container IMAGE] [--runtime docker|podman] [--out DIR] [--top N]
 
 Runs `lean -j1 -DElab.async=false` (plus the `leanOptions` of lakefile.toml) with the toolchain and LEAN_PATH of
-`lake env` in PROJECT under `perf record -e cpu-clock -g`, then prints `perf report --no-children` (self) and `--children`
+`lake env` in PROJECT under `perf record -e cpu-clock:u -g`, then prints `perf report --no-children` (self) and `--children`
 (inclusive) by symbol. `cpu-clock` is a software event: it works in a VM without hardware counters and with
-kernel.perf_event_paranoid = 2 (user space only). libleanshared ships with symbols, so the kernel's C++ functions show by name.
+kernel.perf_event_paranoid = 2, which forbids kernel samples: hence `:u` (user space only; perf 6.1 does not fall back to it). libleanshared ships with symbols, so the kernel's C++ functions show by name.
 
 Without `perf` on the host, `--container IMAGE` (built from tools/perf/Containerfile) runs perf in a container, with the
 toolchain and PROJECT mounted read-only at their host paths and `--security-opt seccomp=unconfined` so that perf_event_open is
@@ -55,7 +55,7 @@ def main():
     lean_path = lake_env(project, "printenv", "LEAN_PATH")
     lean = [str(prefix / "bin" / "lean"), "-j1", "-DElab.async=false", *lean_options(project), str(file)]
     data = out / "perf.data"
-    record = ["record", "-e", "cpu-clock", "-F", str(a.freq), "-g", "-o", str(data), "--", *lean]
+    record = ["record", "-e", "cpu-clock:u", "-F", str(a.freq), "-g", "-o", str(data), "--", *lean]
     if a.container:
         mounts = sorted({str(prefix), str(project), *(p for p in lean_path.split(":") if p and not p.startswith(str(project)))})
         perf = [a.runtime, "run", "--rm", "--network=none", "--security-opt", "seccomp=unconfined", "-e", f"LEAN_PATH={lean_path}",
