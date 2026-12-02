@@ -37,7 +37,7 @@ jobs:
         continue-on-error: true
         run: |
           uname -r; cat /proc/sys/kernel/perf_event_paranoid
-          try() { echo "== $*"; docker run --rm --security-opt seccomp=unconfined "$@" lean-perf perf record -e cpu-clock:u -o /tmp/p -- true 2>&1 | tail -3; }
+          try() { echo "== $*"; docker run --rm --security-opt seccomp=unconfined "$@" lean-perf perf record -e cpu-clock:u -F 499 --call-graph dwarf,16384 -o /tmp/p -- true 2>&1 | tail -3; }
           try
           try --cap-add PERFMON
           try --user 1000

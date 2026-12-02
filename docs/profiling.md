@@ -6,7 +6,7 @@ Three tools in `tools/`, all run against one project folder so that its `lean-to
 | Tool | Question | Source of the numbers |
 |---|---|---|
 | `lean_profile.py PROJECT FILE [THRESHOLD_MS]` | which declarations are slow, and is it elaboration or the kernel | Lean's own profiler and trace spans |
-| `lean_perf.py PROJECT FILE` | where inside the Lean binary the time goes (C++ kernel, runtime) | `perf record -e cpu-clock:u -g` |
+| `lean_perf.py PROJECT FILE` | where inside the Lean binary the time goes (C++ kernel, runtime) | `perf record -e cpu-clock:u --call-graph dwarf` |
 | `lean_twin.py FILE OUT_DIR --eval EXPR` | what kernel-oriented definitions compute, at native speed | a compiled copy of the definitions |
 
 ## Method
@@ -45,7 +45,7 @@ are not reported, so the kernel column undercounts what the *type checking* tota
 
 ## `lean_perf.py`: inside the binary
 
-Runs a single-threaded synchronous `lean -j1 -DElab.async=false` under `perf record -e cpu-clock:u -g`. Then it prints `perf report`
+Runs a single-threaded synchronous `lean -j1 -DElab.async=false` under `perf record -e cpu-clock:u --call-graph dwarf`. Then it prints `perf report`
 by symbol twice: by self time, and inclusive (`--children`). `cpu-clock` is a software event, so it works in a VM with no hardware
 counters and with `kernel.perf_event_paranoid = 2`. That setting forbids kernel samples, hence `:u`: perf 6.1 refuses a plain
 `cpu-clock` there instead of falling back to user space. `libleanshared.so` ships with symbols and debug info, so

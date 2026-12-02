@@ -3,7 +3,7 @@
     python3 tools/lean_perf.py PROJECT FILE [--container IMAGE] [--runtime docker|podman] [--out DIR] [--top N]
 
 Runs `lean -j1 -DElab.async=false` (plus the `leanOptions` of lakefile.toml) with the toolchain and LEAN_PATH of
-`lake env` in PROJECT under `perf record -e cpu-clock:u -g`, then prints `perf report --no-children` (self) and `--children`
+`lake env` in PROJECT under `perf record -e cpu-clock:u --call-graph dwarf`, then prints `perf report --no-children` (self) and `--children`
 (inclusive) by symbol. `cpu-clock` is a software event: it works in a VM without hardware counters and with
 kernel.perf_event_paranoid = 2, which forbids kernel samples: hence `:u` (user space only; perf 6.1 does not fall back to it). libleanshared ships with symbols, so the kernel's C++ functions show by name.
 
@@ -33,8 +33,16 @@ def report(perf, data, children, top):
     """[(percent, dso, symbol)] from `perf report --stdio`, by inclusive (children) or self time."""
     out = subprocess.run([*perf, "report", "-i", str(data), "--stdio", "-g", "none", "--sort", "dso,symbol", "--percent-limit", "0.5",
                           "--children" if children else "--no-children"], text=True, capture_output=True, check=True).stdout
-    rows = [(float(m[1]), m[3], m[4].strip()) for m in map(ROW.match, out.splitlines()) if m]
+    rows = [(float(m[1]), m[3], short(re.split(r"\s{2,}", m[4].strip())[0])) for m in map(ROW.match, out.splitlines()) if m]
     return rows[:top]
+
+
+def short(sym, width=110):
+    """`std::__1::__hash_table<..<..>..>::find<lean::expr>` → `std::__1::__hash_table<…>::find<…>`: template arguments elided."""
+    while (t := re.sub(r"<[^<>]*>", "\x00", sym)) != sym:
+        sym = t
+    sym = re.sub(r"\[abi:\w+\]", "", sym.replace("\x00", "<…>"))
+    return sym if len(sym) <= width else sym[: width - 1] + "…"
 
 
 def main():
@@ -45,7 +53,7 @@ def main():
     ap.add_argument("--runtime", default="docker")
     ap.add_argument("--out", type=pathlib.Path, default=pathlib.Path("perf-out"))
     ap.add_argument("--top", type=int, default=25)
-    ap.add_argument("--freq", type=int, default=999)
+    ap.add_argument("--freq", type=int, default=499)
     a = ap.parse_args()
     project = a.project.resolve()
     file = (project / a.file).resolve() if (project / a.file).exists() else a.file.resolve()
@@ -55,7 +63,9 @@ def main():
     lean_path = lake_env(project, "printenv", "LEAN_PATH")
     lean = [str(prefix / "bin" / "lean"), "-j1", "-DElab.async=false", *lean_options(project), str(file)]
     data = out / "perf.data"
-    record = ["record", "-e", "cpu-clock:u", "-F", str(a.freq), "-g", "-o", str(data), "--", *lean]
+    # libleanshared has no frame pointers, so frame-pointer unwinding (-g) stops at the leaf and the inclusive table equals the
+    # self table; it has DWARF debug info, so unwind with that.
+    record = ["record", "-e", "cpu-clock:u", "-F", str(a.freq), "--call-graph", "dwarf,16384", "-o", str(data), "--", *lean]
     if a.container:
         mounts = sorted({str(prefix), str(project), *(p for p in lean_path.split(":") if p and not p.startswith(str(project)))})
         perf = [a.runtime, "run", "--rm", "--network=none", "--security-opt", "seccomp=unconfined", "--cap-add", "PERFMON", "-e", f"LEAN_PATH={lean_path}",

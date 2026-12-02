@@ -126,6 +126,15 @@ class Perf(Fixture):
         rows = re.findall(r"^\s+(\d+\.\d+)  (\S+)\s+(.+)$", self_part, re.M)
         self.assertTrue(rows, r.stdout)
         self.assertTrue(any("libleanshared" in dso and "lean::" in sym for _, dso, sym in rows), r.stdout)
+        inclusive = re.findall(r"^\s+(\d+\.\d+)  ", r.stdout.split("inclusive")[1], re.M)
+        # call chains are unwound: callers (main, the frontend) cover most samples, far above any single leaf
+        self.assertGreater(max(map(float, inclusive)), 50.0, r.stdout)
+        self.assertGreater(max(map(float, inclusive)), 2 * max(float(p) for p, _, _ in rows), r.stdout)
+
+    def test_template_arguments_elided(self):
+        import lean_perf
+        self.assertEqual(lean_perf.short("std::__1::__hash_table<std::__1::pair<a, b<c>>, d>::find<lean::expr>"), "std::__1::__hash_table<…>::find<…>")
+        self.assertEqual(lean_perf.short("f[abi:ne220104]<int>"), "f<…>")
 
 
 if __name__ == "__main__":
