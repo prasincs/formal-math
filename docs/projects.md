@@ -26,3 +26,8 @@ Module names carry the project's prefix, so that a project can depend on another
 
 [profiling.md](profiling.md): per-declaration times with `tools/lean_profile.py`, native profiles with `tools/lean_perf.py`, and
 native evaluation of kernel-oriented definitions with `tools/lean_twin.py`.
+
+# A dependency that takes long to build
+
+[dep-cache.md](dep-cache.md): `tools/dep_cache.py` restores its build outputs from a hash-pinned archive. For development only:
+item 2 of "Before a project is listed" is still a build from source.

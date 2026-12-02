@@ -1,0 +1,34 @@
+name: dep-cache
+
+# Checks tools/dep_cache.py on a real dependency: build it from source, pack it, restore it in the project moved to another
+# path, and require that Lake rebuilds nothing. Publishing is a separate, manual workflow (dep-cache-publish.yml).
+
+on:
+  pull_request:
+    paths:
+      - "tools/dep_cache.py"
+      - "tools/dep_cache_ci.sh"
+      - ".github/workflows/dep-cache.yml"
+      - "*/dep-cache.json"
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install elan
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/v4.0.0/elan-init.sh -o /tmp/elan-init.sh
+          sh /tmp/elan-init.sh -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Build, pack, restore at another path (orbit-closure / vp-vnp)
+        run: |
+          tools/dep_cache_ci.sh orbit-closure vp-vnp OrbitMain "$RUNNER_TEMP/dep-cache" | tee "$RUNNER_TEMP/out.txt"
+          echo "vp-vnp archive SHA-256: \`$(tail -1 "$RUNNER_TEMP/out.txt")\`" >> "$GITHUB_STEP_SUMMARY"
