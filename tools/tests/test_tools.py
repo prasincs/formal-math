@@ -18,6 +18,7 @@ TOOLS = pathlib.Path(__file__).resolve().parent.parent
 FIXTURES = pathlib.Path(__file__).resolve().parent / "fixtures"
 sys.path.insert(0, str(TOOLS))
 import lean_profile  # noqa: E402
+import lean_perf  # noqa: E402
 import lean_twin  # noqa: E402
 
 
@@ -116,6 +117,12 @@ class Twin(Fixture):
         self.assertIn("Mathlib", str(e.exception))
 
 
+class PerfReport(unittest.TestCase):
+    def test_template_arguments_elided(self):
+        self.assertEqual(lean_perf.short("std::__1::__hash_table<std::__1::pair<a, b<c>>, d>::find<lean::expr>"), "std::__1::__hash_table<…>::find<…>")
+        self.assertEqual(lean_perf.short("f[abi:ne220104]<int>"), "f<…>")
+
+
 @unittest.skipUnless(shutil.which("perf") or os.environ.get("LEAN_PERF_IMAGE"), "needs perf on PATH or LEAN_PERF_IMAGE")
 class Perf(Fixture):
     def test_kernel_symbols_in_report(self):
@@ -130,11 +137,6 @@ class Perf(Fixture):
         # call chains are unwound: callers (main, the frontend) cover most samples, far above any single leaf
         self.assertGreater(max(map(float, inclusive)), 50.0, r.stdout)
         self.assertGreater(max(map(float, inclusive)), 2 * max(float(p) for p, _, _ in rows), r.stdout)
-
-    def test_template_arguments_elided(self):
-        import lean_perf
-        self.assertEqual(lean_perf.short("std::__1::__hash_table<std::__1::pair<a, b<c>>, d>::find<lean::expr>"), "std::__1::__hash_table<…>::find<…>")
-        self.assertEqual(lean_perf.short("f[abi:ne220104]<int>"), "f<…>")
 
 
 if __name__ == "__main__":

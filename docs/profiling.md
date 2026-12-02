@@ -48,9 +48,24 @@ are not reported, so the kernel column undercounts what the *type checking* tota
 Runs a single-threaded synchronous `lean -j1 -DElab.async=false` under `perf record -e cpu-clock:u --call-graph dwarf`. Then it prints `perf report`
 by symbol twice: by self time, and inclusive (`--children`). `cpu-clock` is a software event, so it works in a VM with no hardware
 counters and with `kernel.perf_event_paranoid = 2`. That setting forbids kernel samples, hence `:u`: perf 6.1 refuses a plain
-`cpu-clock` there instead of falling back to user space. `libleanshared.so` ships with symbols and debug info, so
-kernel functions show by name. Hot spots reported for kernel-heavy files, not yet measured on this repository's projects: the kernel's `whnf` and `reduce_recursor`, its
-expression hash-table caches, and reference counting (`lean_dec_ref_cold`, `mi_free`).
+`cpu-clock` there instead of falling back to user space. `libleanshared.so` ships with symbols and DWARF debug info but without
+frame pointers: frame-pointer call graphs (`-g`) stop at the leaf, so that the inclusive table equals the self table. Hence
+`--call-graph dwarf`. Template arguments in C++ symbols are printed as `<…>`.
+
+Measured in CI (`.github/workflows/tools.yml`, perf 6.1 in the container, GitHub runner, kernel 7.0) on
+`tools/tests/fixtures/Slow.lean`, whose time is a `decide +kernel` on `Nat` arithmetic:
+
+| self % | symbol | | inclusive % | symbol |
+|---|---|---|---|---|
+| 20.7 | `lean_dec_ref_cold` | | 61.9 | `lean::type_checker::whnf` |
+| 17.5 | `std::__1::__hash_table<…>::find<…>` (expression caches) | | 59.4 | `lean::type_checker::reduce_nat` |
+| 4.5 | `__hash_table<…>::__emplace_unique` | | 55.6 | `lean::type_checker::reduce_recursor` |
+| 4.0 | `__hash_table<…>::__do_rehash` | | 41.7 | `lean::environment::add_theorem` |
+| 2.8 | `mi_free` | | | |
+| 2.5 | `lean::replace_rec_fn::apply` | | | |
+
+So the kernel's reductions (`whnf`, `reduce_recursor`, `reduce_nat`) account for most of the time, and inside them the time goes to
+reference counting, the allocator and expression hash tables rather than to the reductions themselves.
 
 Without `perf` on the host, build the container and pass it:
 
@@ -58,7 +73,8 @@ Without `perf` on the host, build the container and pass it:
     python3 tools/lean_perf.py <project> <File>.lean --container lean-perf
 
 The container mounts the toolchain and the project read-only at their host paths, with no network. It runs with
-`--security-opt seccomp=unconfined`, since the default seccomp profile blocks `perf_event_open`. `perf.data` goes to `--out`
+`--security-opt seccomp=unconfined --cap-add PERFMON`. In CI at paranoid 2, sampling with call graphs was refused without
+`CAP_PERFMON`, for root and for a normal user in the container alike. `perf.data` goes to `--out`
 (default `perf-out/`).
 
 ## `lean_twin.py`: evaluating kernel-oriented code

@@ -8,8 +8,8 @@ Runs `lean -j1 -DElab.async=false` (plus the `leanOptions` of lakefile.toml) wit
 kernel.perf_event_paranoid = 2, which forbids kernel samples: hence `:u` (user space only; perf 6.1 does not fall back to it). libleanshared ships with symbols, so the kernel's C++ functions show by name.
 
 Without `perf` on the host, `--container IMAGE` (built from tools/perf/Containerfile) runs perf in a container, with the
-toolchain and PROJECT mounted read-only at their host paths, with `--security-opt seccomp=unconfined --cap-add PERFMON` so that
-perf_event_open is allowed. The imports must be built (`lake build`) first.
+toolchain and PROJECT mounted read-only at their host paths, with `--security-opt seccomp=unconfined --cap-add PERFMON`: at paranoid 2, sampling with call
+graphs was refused in a container without CAP_PERFMON, both as root and as a normal user. The imports must be built (`lake build`) first.
 """
 import argparse
 import os
@@ -33,7 +33,9 @@ def report(perf, data, children, top):
     """[(percent, dso, symbol)] from `perf report --stdio`, by inclusive (children) or self time."""
     out = subprocess.run([*perf, "report", "-i", str(data), "--stdio", "-g", "none", "--sort", "dso,symbol", "--percent-limit", "0.5",
                           "--children" if children else "--no-children"], text=True, capture_output=True, check=True).stdout
-    rows = [(float(m[1]), m[3], short(re.split(r"\s{2,}", m[4].strip())[0])) for m in map(ROW.match, out.splitlines()) if m]
+    # [unknown] rows are truncated or unwound-past-the-end stacks (DWARF unwinding copies only the top of each stack), not code
+    rows = [(float(m[1]), m[3], short(re.split(r"\s{2,}", m[4].strip())[0])) for m in map(ROW.match, out.splitlines())
+            if m and m[3] != "[unknown]"]
     return rows[:top]
 
 
