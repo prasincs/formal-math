@@ -5,7 +5,7 @@
 Runs `lake env lean` from PROJECT (its toolchain, LEAN_PATH and the `leanOptions` of lakefile.toml) once, with
 `-Dprofiler=true` (category totals, on stderr) and `--json -DElab.async=false -Dtrace.profiler=true
 -Dtrace.profiler.threshold=THRESHOLD_MS` (trace messages, on stdout). Each top-level `[Elab.command] [t]` message is one
-command's wall time, elaboration and kernel together; the `[Kernel] [t] typechecking declarations [..]` spans inside it are
+command's wall time, elaboration and kernel together (for `X in cmd` only `cmd` is counted, not the wrapper); the `[Kernel] [t] typechecking declarations [..]` spans inside it are
 its kernel time. The imports must be built (`lake build`) first.
 
 `--async` keeps asynchronous elaboration, to show the pitfall: spans then include time spent waiting in the task queue.
@@ -59,6 +59,8 @@ def parse_command(msg):
     lines = msg["data"].splitlines()
     head = SPAN.match(lines[0]) if lines else None
     if not head or head[1] != "" or head[2] != "Elab.command":
+        return None
+    if re.search(r"\bin$", head[4].rstrip()):  # `set_option .. in cmd`: cmd is reported in its own message, inside this one's time
         return None
     kernel, kernel_names, def_names, stack = 0.0, [], [], []
     for line in lines[1:]:

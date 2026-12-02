@@ -1,0 +1,156 @@
+# Profiling a Lean file
+
+Three tools in `tools/`, all run against one project folder so that its `lean-toolchain`, `LEAN_PATH` and the `leanOptions` of
+`lakefile.toml` apply. Build the imports first (`lake build`). Smoke tests: `python3 -m unittest discover -s tools/tests -v`.
+
+| Tool | Question | Source of the numbers |
+|---|---|---|
+| `lean_profile.py PROJECT FILE [THRESHOLD_MS]` | which declarations are slow, and is it elaboration or the kernel | Lean's own profiler and trace spans |
+| `lean_perf.py PROJECT FILE` | where inside the Lean binary the time goes (C++ kernel, runtime) | `perf record -e cpu-clock -g` |
+| `lean_twin.py FILE OUT_DIR --eval EXPR` | what kernel-oriented definitions compute, at native speed | a compiled copy of the definitions |
+
+## Method
+
+`lean_profile.py` runs `lake env lean` once with
+
+- `-Dprofiler=true`: cumulative totals per category on stderr. The ones that matter: *type checking* (the kernel), *tactic
+  execution*, *simp*, *typeclass inference*, *interpretation* (running compiled or interpreted Lean code: tactics, `#eval`,
+  `decide` instances), *elaboration*, *import*.
+- `--json -DElab.async=false -Dtrace.profiler=true -Dtrace.profiler.threshold=N`: trace messages on stdout, one JSON object per
+  line. The tool reads the JSON messages, not the text. Each top-level `[Elab.command] [t]` message is one command: `t` (seconds)
+  is its total time, elaboration and kernel together, and `pos` is where the command starts (its docstring, if it has one).
+  `[Kernel] [t] typechecking declarations [NAME]` spans inside it are its kernel time. Auxiliary names (`X._proof_1_k`,
+  `X.match_2`, `X._unsafe_rec`, `X.eq_1`) belong to `X`. Kernel spans nested in kernel spans are counted once.
+
+Output: a ranked table (total ms, kernel ms, line, declaration), the sum, then the category totals. Spans shorter than the threshold
+are not reported, so the kernel column undercounts what the *type checking* total shows by the sum of the short spans.
+`--json OUT` saves the rows. `--top N` sets how many rows are printed.
+
+## Pitfalls
+
+1. **Asynchronous elaboration (the default) breaks attribution.** With `Elab.async=true`, proofs are elaborated in tasks
+   outside the command that states them, and trace spans measure wall time, waiting included. Then the `[Elab.command]` spans
+   lose the proofs, which reappear as separate `[Elab.async]` messages; a span can include time spent waiting in the task
+   queue; and a kernel span can include waiting on earlier tasks. Per-declaration numbers inflated about 20× have been
+   observed; how much depends on the file and the number of threads. `-DElab.async=false` makes every span the work of its own
+   command. `lean_profile.py --async` keeps the default, to show the difference.
+2. **`trace.profiler.output` (Firefox profiler JSON) has no declaration names.** Its frames are named by syntax kind
+   (`Elab.command: Lean.Parser.Command.theorem`), so it cannot attribute time to declarations.
+3. **`lake env lean` does not apply the lakefile's `leanOptions`.** The tools pass them from `lakefile.toml` as `-D` options. A
+   `lakefile.lean` is not read.
+4. **`X in cmd` is reported twice by Lean.** For example `set_option maxHeartbeats N in theorem t ...`: the inner command is one
+   message, and the `... in` wrapper is another whose time contains it. The tool skips the wrapper.
+5. **The interpreter has a recursion limit.** `#eval` of continuation-passing code aborts with "deep recursion was detected at
+   'interpreter'", even with a large `--tstack`; see `lean_twin.py` below.
+
+## `lean_perf.py`: inside the binary
+
+Runs a single-threaded synchronous `lean -j1 -DElab.async=false` under `perf record -e cpu-clock -g`. Then it prints `perf report`
+by symbol twice: by self time, and inclusive (`--children`). `cpu-clock` is a software event, so it works in a VM with no hardware
+counters and with `kernel.perf_event_paranoid = 2` (user space only). `libleanshared.so` ships with symbols and debug info, so
+kernel functions show by name. Hot spots reported for kernel-heavy files, not yet measured on this repository's projects: the kernel's `whnf` and `reduce_recursor`, its
+expression hash-table caches, and reference counting (`lean_dec_ref_cold`, `mi_free`).
+
+Without `perf` on the host, build the container and pass it:
+
+    docker build -t lean-perf -f tools/perf/Containerfile tools/perf
+    python3 tools/lean_perf.py <project> <File>.lean --container lean-perf
+
+The container mounts the toolchain and the project read-only at their host paths, with no network. It runs with
+`--security-opt seccomp=unconfined`, since the default seccomp profile blocks `perf_event_open`. `perf.data` goes to `--out`
+(default `perf-out/`).
+
+## `lean_twin.py`: evaluating kernel-oriented code
+
+Definitions written for `decide +kernel` often use raw recursors (`Bool.rec`, `List.rec`, `Nat.rec`, a structure's `.rec`). The
+compiler rejects these ("code generator does not support recursor"), so such definitions are `noncomputable` and `#eval` cannot
+run them. Rewritten with `match`, continuation-passing code still overflows the interpreter.
+
+The twin:
+
+- keeps the definitions, removes `noncomputable`, and drops theorems, lemmas, examples, `#` commands and `attribute`;
+- replaces `X.rec (motive := M) a b t` by `X.twinRec a b t`, dropping the motive argument by balanced-paren parsing;
+- prepends compiled helpers with the same argument order:
+  - `Bool.twinRec` is `@[macro_inline]`, so only the chosen branch is evaluated, as in the kernel;
+  - `List.twinRec` uses structural recursion;
+  - `Nat.twinRec` is a loop;
+  - a structure's `X.twinRec` is `X.casesOn`;
+- compiles with `lean -c` and `leanc`, and prints `EXPR = VALUE` for each `--eval`.
+
+`--check` makes the comparison differential. It appends `example : (EXPR) = (VALUE) := by decide +kernel` for every value to a copy
+of the original file and runs `lean` on it, so every native value is confirmed by the kernel. Choose sample calls the kernel can
+afford.
+
+Limits:
+
+- The helpers' motive is non-dependent. A dependent use fails to elaborate in the twin, and the failure is visible.
+- The twin computes the recursive argument of `List.twinRec` and `Nat.twinRec` eagerly. The values are the same as the kernel's,
+  but the work can be greater.
+- Only `Init`, `Std` and `Lean` imports can be linked.
+
+Measured on `tools/tests/fixtures/KernelCPS.lean` (Lean 4.33.1, 4-core VM):
+
+- **Interpreter.** `#eval` of the continuation-passing sum `sumC` over a list of 3·10⁶ elements aborts with "deep recursion was
+  detected at 'interpreter'", both at the default stack and with `--tstack=4000000`. With `--tstack=64000000`, thread creation
+  fails.
+- **Twin.** The native twin computes the same sum, and the `List.rec` version `sumK`, on the default 8 MB stack.
+- **Twin, 10⁷ elements.** At 10⁷ elements the native code overflows too, even with `ulimit -s unlimited`, since the continuation
+  chain is that deep.
+
+## Worked example: `orbit-closure/Bridge.lean`
+
+Lean 4.33.1, 4-core VM, Mathlib built from source, imports built. `cd orbit-closure && python3 ../tools/lean_profile.py . Bridge.lean`
+takes 40.5 s of wall time:
+
+```
+        ms  kernel ms   line  declaration
+    9102.3      212.4    358  MS.conj
+    4480.1      232.9    543  MS.arc
+    4127.5      155.4    237  MS.descend
+    2455.1      173.0   1327  MS.approximates_of_arc
+    1203.7       91.3    707  MS.charmatrix_mul_W
+    1000.0       45.6   1043  MS.cost_cp
+     967.6       18.7    759  MS.det_border
+     854.3       90.4   1277  MS.arc_of_orbit
+     834.1       67.2    332  MS.extend
+     802.5       24.8    855  MS.cp_eq
+     800.2       22.7   1431  MS.numerics
+     696.1       44.9    180  MS.series_of_dedekind
+   35815.7     1345.1         sum of 83 commands above 10 ms
+
+category totals (-Dprofiler=true), ms:
+    1780.0  type checking  (kernel)
+    8730.0  tactic execution
+    1770.0  simp
+    3160.0  interpretation
+   20500.0  typeclass inference
+     704.0  elaboration
+    3170.0  import
+```
+
+Reading:
+
+- **Elaboration, not the kernel.** The kernel takes 1.8 s of about 37 s.
+- **Typeclass inference** takes 20.5 s, more than half. The file works in towers of rings, fields and algebras (`IsScalarTower`,
+  `IsIntegral`, Galois groups), where instance search is expensive.
+- **Three theorems** (`conj`, `arc`, `descend`) take 49% of the commands' time.
+- **`MS.conj`.** Its 9.1 s has no single hot spot. Raising the threshold to 200 ms shows it spread over many `have` and `let`
+  steps of 0.4–0.6 s each, such as `have finG : Finite G := ...` and `have st2 : IsScalarTower R N Ω := ...`.
+- **Where to look first:** instance arguments supplied by hand, or `letI`/`haveI` hoisted out of repeated goals.
+
+The same file with `--async` (the default elaboration mode) gives a different and wrong table:
+
+| | synchronous | asynchronous |
+|---|---|---|
+| `MS.conj` in its `[Elab.command]` span | 9102 ms | 49 ms |
+| kernel span of the inductive `MS.Slp` (line 936) | 31 ms (whole command) | 11 038 ms |
+| sum of `[Elab.command]` spans | 35.8 s | 13.0 s |
+| sum of `[Elab.async]` spans | none | 41.3 s, more than the 24 s wall time |
+
+The proofs left their commands, and the `Slp` kernel span contains about 11 s of waiting. In this file the per-proof
+`[Elab.async]` spans were inflated only moderately against the synchronous times: median 1.06×, at most 1.5× over 52 proofs.
+The large errors were in where the time landed.
+
+The other files of the project: `OrbitStatement.lean` 4.6 s wall, nearly all import (3.2 s); `BorderDet.lean` 7.4 s, slowest
+`MS.arc_general` 645 ms; `Variants.lean` 6.7 s, slowest `MS.arc_of_zariski` 970 ms. The project has no kernel-oriented definitions,
+so `lean_twin.py` is shown on the test fixture only.

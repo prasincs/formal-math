@@ -43,6 +43,9 @@ class Profile(Fixture):
         self.assertEqual((decl, line), ("collatz_small", 7))  # a command starts at its docstring
         self.assertGreater(kernel, 0.8 * ms)  # decide +kernel: nearly all of it is the kernel
         self.assertIn("by_simp", r.stdout)
+        decls = [line.split()[3] for line in r.stdout.splitlines()[1:] if re.match(r"\s+\d+\.\d+\s+\d+\.\d+\s+\d+\s", line)]
+        self.assertEqual(decls.count("wrapped"), 1)  # `set_option .. in`: the wrapper message is not counted again
+        self.assertEqual(len(decls), len(set(decls)))
         totals = dict((m[2], float(m[1])) for m in re.finditer(r"^\s+(\d+\.\d+)  ([a-z ]+?)(?:  \(kernel\))?$", r.stdout, re.M))
         self.assertGreater(totals["type checking"], 0.8 * kernel)  # the category total agrees with the attribution
         self.assertIn("import", totals)

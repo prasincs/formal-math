@@ -10,6 +10,6 @@ Lean 4 proofs, one project per folder. Each project builds on its own, with its 
 Read "checked" narrowly: a kernel accepted the proof of the statement as written in Lean. That the definitions say what is meant is for a reader to judge, and each project has one short
 file for that. Most of the mathematics and the Lean text here is written by AI; each project's `PROCESS.md` says by whom, what is borrowed, and what went wrong.
 
-How a project is laid out, and what it must have before it is listed: [docs/projects.md](docs/projects.md). Corrections, earlier work we missed, and doubts about a definition are welcome as issues.
+How a project is laid out, and what it must have before it is listed: [docs/projects.md](docs/projects.md). Tools in `tools/`: a second-kernel check (`nanoda_check.py`) and profiling (`lean_profile.py`, `lean_perf.py`, `lean_twin.py`; see [docs/profiling.md](docs/profiling.md)). Corrections, earlier work we missed, and doubts about a definition are welcome as issues.
 
 Apache 2.0, see LICENSE and the NOTICE file of each project.
