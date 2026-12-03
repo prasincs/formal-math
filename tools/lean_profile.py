@@ -14,6 +14,7 @@ import argparse
 import json
 import pathlib
 import re
+import signal
 import subprocess
 import sys
 import tomllib
@@ -81,7 +82,8 @@ def parse_command(msg):
     kw = KEYWORD.search(msg["data"].split("\n  [", 1)[0])
     name = def_names or ([kw[1]] if kw else []) or kernel_names
     name = name[0] if name else " ".join(head[4].split())[:60]
-    return {"ms": float(head[3]) * 1e3, "kernel_ms": kernel * 1e3, "line": msg["pos"]["line"], "decl": name}
+    end = (msg.get("endPos") or msg["pos"])["line"]
+    return {"ms": float(head[3]) * 1e3, "kernel_ms": kernel * 1e3, "line": msg["pos"]["line"], "end_line": end, "decl": name}
 
 
 def run(project, file, threshold, asynch):
@@ -103,6 +105,7 @@ def run(project, file, threshold, asynch):
 
 
 def main():
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # `| head` ends the output quietly
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("project", type=pathlib.Path)
     ap.add_argument("file", type=pathlib.Path)

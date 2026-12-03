@@ -43,6 +43,8 @@ class Profile(Fixture):
         first = r.stdout.splitlines()[1].split()
         ms, kernel, line, decl = float(first[0]), float(first[1]), int(first[2]), first[3]
         self.assertEqual((decl, line), ("collatz_small", 7))  # a command starts at its docstring
+        rows = {r["decl"]: r for r in __import__("json").loads((self.dir / "out.json").read_text())["rows"]}
+        self.assertEqual((rows["collatz_small"]["line"], rows["collatz_small"]["end_line"]), (7, 8))
         self.assertGreater(kernel, 0.8 * ms)  # decide +kernel: nearly all of it is the kernel
         self.assertIn("by_simp", r.stdout)
         decls = [line.split()[3] for line in r.stdout.splitlines()[1:] if re.match(r"\s+\d+\.\d+\s+\d+\.\d+\s+\d+\s", line)]
@@ -72,7 +74,7 @@ class Profile(Fixture):
         data = ("[Elab.command] [1.000000] ✅️ theorem t : True := x\n  [Kernel] [0.500000] ✅️ typechecking declarations [t._proof_1]\n"
                 "    [Kernel] [0.400000] ✅️ typechecking declarations [t._proof_1_k]\n  [Kernel] [0.100000] ✅️ typechecking declarations [t]")
         row = lean_profile.parse_command({"data": data, "pos": {"line": 3}})
-        self.assertEqual(row, {"ms": 1000.0, "kernel_ms": 600.0, "line": 3, "decl": "t"})
+        self.assertEqual(row, {"ms": 1000.0, "kernel_ms": 600.0, "line": 3, "end_line": 3, "decl": "t"})
 
 
 class Twin(Fixture):
