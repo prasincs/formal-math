@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Even Sum, Step by Step</title>
+</head>
+<body>
+<style>
+/* Layout: one reading column; the program and its goal state side by side, then the kernel's term, the four stages, and the tampered copies. */
+:root {
+  --bg: #f6f7f9; --surface: #ffffff; --fg: #17202a; --muted: #5b6673; --line: #dfe3e8;
+  --accent: #1d5fa8; --accent-soft: #e6eef8; --ok: #1f7a4d; --ok-soft: #e4f3ea;
+  --warn: #9a6400; --warn-soft: #fbf1dc; --bad: #b3261e; --bad-soft: #fbe7e5;
+  --add: #e4f3ea; --del: #fbe7e5;
+  --display: "Space Grotesk", "Segoe UI", system-ui, sans-serif;
+  --body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #0f1419; --surface: #161d24; --fg: #e3e8ee; --muted: #93a0ad; --line: #2a333d;
+  --accent: #6ea8ec; --accent-soft: #1a2a3c; --ok: #5cc28f; --ok-soft: #14291f;
+  --warn: #e0b04d; --warn-soft: #2d2414; --bad: #f08a80; --bad-soft: #321a18;
+  --add: #14291f; --del: #321a18; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #0f1419; --surface: #161d24; --fg: #e3e8ee; --muted: #93a0ad; --line: #2a333d;
+  --accent: #6ea8ec; --accent-soft: #1a2a3c; --ok: #5cc28f; --ok-soft: #14291f;
+  --warn: #e0b04d; --warn-soft: #2d2414; --bad: #f08a80; --bad-soft: #321a18;
+  --add: #14291f; --del: #321a18; color-scheme: dark }
+body { background: var(--bg); color: var(--fg); font: 15px/1.6 var(--body); }
+.wrap { max-width: 1060px; margin: 0 auto; padding-block: 40px 64px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: grid; gap: 48px; }
+h1, h2, h3 { font-family: var(--display); text-wrap: balance; margin: 0; line-height: 1.2; }
+h1 { font-size: clamp(28px, 4vw, 40px); }
+h2 { font-size: 22px; }
+h3 { font-size: 16px; }
+p { margin: 0; max-width: 68ch; }
+.lede { color: var(--muted); font-size: 16px; }
+.eyebrow { font: 500 12px/1 var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--accent); }
+header { display: grid; gap: 12px; }
+section { display: grid; gap: 16px; }
+code, .mono { font-family: var(--mono); font-size: 13.5px; }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; min-width: 0; }
+
+/* stepper */
+.stepper { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 16px; }
+@media (max-width: 760px) { .stepper { grid-template-columns: 1fr; } }
+.file { font: 500 12px/1 var(--mono); color: var(--muted); padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.code { margin: 0; padding: 8px 0; overflow-x: auto; }
+.ln { display: grid; grid-template-columns: 34px 1fr; font: 13.5px/1.75 var(--mono); white-space: pre; padding-right: 14px; }
+.ln .n { color: var(--muted); text-align: right; padding-right: 12px; user-select: none; }
+.ln.tac { cursor: pointer; }
+.ln.tac:hover { background: var(--accent-soft); }
+.ln.on { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+.ln.done .t { color: var(--muted); }
+.kw { color: var(--accent); font-weight: 500; }
+.ctl { display: flex; gap: 8px; align-items: center; padding: 10px 14px; border-top: 1px solid var(--line); flex-wrap: wrap; }
+button { font: 500 13px var(--body); color: var(--fg); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+button:disabled { opacity: .45; cursor: default; }
+button:focus-visible, .ln.tac:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.stepn { margin-left: auto; font: 12px var(--mono); color: var(--muted); }
+.goals { display: grid; gap: 12px; padding: 14px; }
+.state h3 { font: 500 12px/1 var(--mono); letter-spacing: .05em; text-transform: uppercase; color: var(--muted); margin-bottom: 8px; }
+.ctx { font: 13.5px/1.7 var(--mono); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; overflow-x: auto; white-space: pre; }
+.ctx .h { display: block; }
+.ctx .h.add { background: var(--add); }
+.ctx .h.del { background: var(--del); text-decoration: line-through; color: var(--muted); }
+.ctx .g { display: block; border-top: 1px solid var(--line); margin-top: 4px; padding-top: 4px; font-weight: 500; }
+.ctx .none { color: var(--ok); font-weight: 500; }
+.explain { font-size: 14px; color: var(--fg); }
+.explain b { font-family: var(--mono); font-weight: 500; color: var(--accent); }
+
+/* term */
+.term { margin: 0; padding: 14px; font: 13px/1.7 var(--mono); overflow-x: auto; white-space: pre; }
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+.fact { padding: 12px 14px; display: grid; gap: 2px; }
+.fact .v { font: 600 20px var(--display); font-variant-numeric: tabular-nums; }
+.fact .k { font-size: 13px; color: var(--muted); }
+
+/* stages */
+.stages { display: grid; gap: 12px; }
+.stage { display: grid; grid-template-columns: 150px minmax(0, 1fr) minmax(0, 1.25fr); gap: 0; overflow: hidden; }
+@media (max-width: 760px) { .stage { grid-template-columns: 1fr; } }
+.stage > div { padding: 14px; min-width: 0; }
+.stage > div + div { border-left: 1px solid var(--line); }
+@media (max-width: 760px) { .stage > div + div { border-left: 0; border-top: 1px solid var(--line); } }
+.stage .name { display: grid; gap: 6px; align-content: start; }
+.stage .name .num { font: 500 12px var(--mono); color: var(--muted); }
+.stage.kernel .name { background: var(--accent-soft); }
+.col-h { font: 500 11px/1 var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin-bottom: 8px; }
+ul.items { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; font-size: 14px; }
+ul.items li { display: grid; grid-template-columns: auto 1fr; gap: 8px; align-items: baseline; }
+.chip { font: 500 11px/1 var(--mono); padding: 4px 6px; border-radius: 4px; white-space: nowrap; }
+.chip.ok { background: var(--ok-soft); color: var(--ok); }
+.chip.warn { background: var(--warn-soft); color: var(--warn); }
+.chip.bad { background: var(--bad-soft); color: var(--bad); }
+.chip.info { background: var(--accent-soft); color: var(--accent); }
+
+/* tampered */
+.tamper { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+.tcard { padding: 14px; display: grid; gap: 10px; align-content: start; }
+.tcard pre { margin: 0; font: 12.5px/1.6 var(--mono); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; overflow-x: auto; white-space: pre; }
+.tcard .res { font-size: 14px; }
+.tcard mark { background: var(--warn-soft); color: inherit; padding: 0 2px; border-radius: 2px; }
+.foot { font-size: 13px; color: var(--muted); }
+@media (prefers-reduced-motion: no-preference) { .ctx .h { transition: background-color .2s; } }
+</style>
+
+<div class="wrap">
+  <header>
+    <div class="eyebrow">alphaXiv guide example · run on Lean 4.33.1</div>
+    <h1>Even Sum, Step by Step</h1>
+    <p class="lede">The guide's ten-line program, run here. Click a tactic, or use the arrow keys, to see the goal state Lean reports before and after it. The proof term the kernel receives follows, then each stage of the guide's pipeline next to what this repository does at that stage.</p>
+  </header>
+
+  <section aria-labelledby="s-prog">
+    <h2 id="s-prog">The program and its goal states</h2>
+    <div class="stepper">
+      <div class="panel">
+        <div class="file">EvenSum.lean</div>
+        <div class="code" id="code" role="listbox" aria-label="Tactics"></div>
+        <div class="ctl">
+          <button id="prev" type="button">← Previous</button>
+          <button id="next" type="button">Next →</button>
+          <span class="stepn" id="stepn"></span>
+        </div>
+      </div>
+      <div class="panel goals" aria-live="polite">
+        <div class="state"><h3>Before</h3><div class="ctx" id="before"></div></div>
+        <div class="state"><h3>After</h3><div class="ctx" id="after"></div></div>
+        <p class="explain" id="explain"></p>
+      </div>
+    </div>
+    <p class="foot">States are the output of <code>trace_state</code> inserted between the tactics. Green lines are new hypotheses, struck-through lines are consumed. <code>rfl</code> in <code>obtain ⟨x, rfl⟩</code> substitutes <code>a := 2 * x</code> everywhere, which is why <code>a</code> disappears.</p>
+  </section>
+
+  <section aria-labelledby="s-term">
+    <h2 id="s-term">What the kernel receives</h2>
+    <p>The elaborator turns the four tactics into one term, which the kernel type-checks against the statement. The two <code>obtain</code>s become <code>Exists.casesOn</code> with an <code>Eq.symm h ▸</code> rewrite, <code>refine</code> becomes <code>Exists.intro (x + y)</code>, and <code>exact</code> supplies the last argument.</p>
+    <div class="panel"><pre class="term">theorem even_add : ∀ {a b : Nat}, IsEven a → IsEven b → IsEven (a + b) :=
+fun {a b} ha hb =>
+  Exists.casesOn ha fun x h =>
+    Eq.symm h ▸ Exists.casesOn hb fun y h =>
+      Eq.symm h ▸ Exists.intro (x + y) (Eq.symm (Nat.mul_add 2 x y))</pre></div>
+    <div class="facts">
+      <div class="panel fact"><span class="v">no axioms</span><span class="k"><code>#print axioms even_add</code></span></div>
+      <div class="panel fact"><span class="v">0.3 ms</span><span class="k">kernel time, of 6.8 ms for the theorem (<code>lean_profile.py</code>)</span></div>
+      <div class="panel fact"><span class="v">4 → 62 lines</span><span class="k">the term as Lean prints it, and with every implicit argument shown (<code>pp.explicit</code>)</span></div>
+    </div>
+  </section>
+
+  <section aria-labelledby="s-stages">
+    <h2 id="s-stages">The four stages, here and in this repository</h2>
+    <p>The guide's pipeline for "verified in Lean". For each stage, what it means for the ten-line example, and what <code>formal-math</code> has for its two projects, <code>orbit-closure</code> and <code>single-level-gap</code>.</p>
+    <div class="stages" id="stages"></div>
+  </section>
+
+  <section aria-labelledby="s-gap">
+    <h2 id="s-gap">Three tampered copies</h2>
+    <p>Changing the proof or the statement is caught. Changing what a definition means is not: the kernel checks a proof against the statement as written, which is the guide's autoformalization gap.</p>
+    <div class="tamper">
+      <div class="panel tcard">
+        <h3>Wrong witness</h3>
+        <pre>refine ⟨<mark>x * y</mark>, ?_⟩</pre>
+        <div class="res"><span class="chip ok">rejected</span> by the elaborator: <code>exact</code> proves <code>2 * x + 2 * y = 2 * (x + y)</code>, the goal is now <code>… = 2 * (x * y)</code>.</div>
+      </div>
+      <div class="panel tcard">
+        <h3>Changed statement</h3>
+        <pre>IsEven (a + b <mark>+ 1</mark>) := by</pre>
+        <div class="res"><span class="chip ok">rejected</span> by the elaborator, at the same <code>exact</code>: the goal becomes <code>2 * x + 2 * y + 1 = 2 * (x + y)</code>.</div>
+      </div>
+      <div class="panel tcard">
+        <h3>Wrong definition</h3>
+        <pre>def IsEven (n : Nat) : Prop :=
+  ∃ k, n = 2 * k <mark>∨ k = k</mark>
+
+theorem three_is_even : IsEven 3 :=
+  ⟨0, Or.inr rfl⟩</pre>
+        <div class="res"><span class="chip bad">accepted</span>, with no axioms. Every number is now "even"; nothing in Lean objects.</div>
+      </div>
+    </div>
+    <p class="foot">The first two never reach the kernel: the elaborator fails first. To test the kernel itself, this repository's <code>tools/nanoda_check.py</code> edits the exported proofs so that a theorem gets another theorem's proof or statement, and requires a second kernel to reject every copy (15 copies for orbit-closure, 16 for single-level-gap, all rejected).</p>
+  </section>
+</div>
+
+<script>
+const SRC = [
+  "def IsEven (n : Nat) : Prop :=",
+  "  ∃ k, n = 2 * k",
+  "",
+  "theorem even_add {a b : Nat}",
+  "    (ha : IsEven a) (hb : IsEven b) :",
+  "    IsEven (a + b) := by",
+  "  obtain ⟨x, rfl⟩ := ha",
+  "  obtain ⟨y, rfl⟩ := hb",
+  "  refine ⟨x + y, ?_⟩",
+  "  exact (Nat.mul_add 2 x y).symm"
+];
+// Goal states from `trace_state` (Lean 4.33.1). STATES[i] is the state before tactic i.
+const STATES = [
+  { hyps: ["a b : Nat", "ha : IsEven a", "hb : IsEven b"], goal: "IsEven (a + b)" },
+  { hyps: ["b : Nat", "hb : IsEven b", "x : Nat"], goal: "IsEven (2 * x + b)" },
+  { hyps: ["x y : Nat"], goal: "IsEven (2 * x + 2 * y)" },
+  { hyps: ["x y : Nat"], goal: "2 * x + 2 * y = 2 * (x + y)" },
+  null
+];
+const TACTICS = [
+  { line: 7, name: "obtain", text: "unpacks <code>ha : ∃ k, a = 2 * k</code> into a witness <code>x</code> and, through <code>rfl</code>, replaces <code>a</code> by <code>2 * x</code> everywhere." },
+  { line: 8, name: "obtain", text: "does the same for <code>hb</code>: <code>b</code> becomes <code>2 * y</code>. The goal is now about <code>2 * x + 2 * y</code> only." },
+  { line: 9, name: "refine", text: "chooses the witness <code>k = x + y</code> for the goal <code>∃ k, 2 * x + 2 * y = 2 * k</code>. The <code>?_</code> leaves the equation to prove." },
+  { line: 10, name: "exact", text: "closes it with <code>Nat.mul_add 2 x y : 2 * (x + y) = 2 * x + 2 * y</code>, turned around by <code>.symm</code>. No goals remain." }
+];
+const KW = /\b(def|theorem|by|obtain|refine|exact)\b/g;
+const esc = s => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+let cur = 0;
+
+const code = document.getElementById("code");
+SRC.forEach((t, i) => {
+  const n = i + 1, ti = TACTICS.findIndex(x => x.line === n);
+  const el = document.createElement("div");
+  el.className = "ln" + (ti >= 0 ? " tac" : "");
+  el.innerHTML = `<span class="n">${n}</span><span class="t">${esc(t).replace(KW, '<span class="kw">$1</span>') || " "}</span>`;
+  if (ti >= 0) {
+    el.tabIndex = 0; el.setAttribute("role", "option"); el.dataset.step = ti;
+    el.addEventListener("click", () => show(ti));
+    el.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); show(ti); } });
+  }
+  code.appendChild(el);
+});
+
+function ctx(state, other, mode) {
+  if (!state) return '<span class="none">No goals: the proof is complete.</span>';
+  const keep = other ? new Set(other.hyps) : new Set();
+  let html = state.hyps.map(h => {
+    const cls = !other ? "" : keep.has(h) ? "" : mode;
+    return `<span class="h ${cls}">${esc(h)}</span>`;
+  }).join("");
+  return html + `<span class="g">⊢ ${esc(state.goal)}</span>`;
+}
+
+function show(i) {
+  cur = Math.max(0, Math.min(TACTICS.length - 1, i));
+  const b = STATES[cur], a = STATES[cur + 1], t = TACTICS[cur];
+  document.getElementById("before").innerHTML = ctx(b, a, "del");
+  document.getElementById("after").innerHTML = ctx(a, b, "add");
+  document.getElementById("explain").innerHTML = `<b>${t.name}</b> ${t.text}`;
+  document.querySelectorAll(".ln.tac").forEach(el => {
+    const s = +el.dataset.step;
+    el.classList.toggle("on", s === cur); el.classList.toggle("done", s < cur);
+    el.setAttribute("aria-selected", s === cur);
+  });
+  document.getElementById("prev").disabled = cur === 0;
+  document.getElementById("next").disabled = cur === TACTICS.length - 1;
+  document.getElementById("stepn").textContent = `tactic ${cur + 1} of ${TACTICS.length} · line ${t.line}`;
+}
+document.getElementById("prev").addEventListener("click", () => show(cur - 1));
+document.getElementById("next").addEventListener("click", () => show(cur + 1));
+document.addEventListener("keydown", e => {
+  if (e.target.closest && e.target.closest("button")) return;
+  if (e.key === "ArrowRight" || e.key === "ArrowDown") { e.preventDefault(); show(cur + 1); }
+  if (e.key === "ArrowLeft" || e.key === "ArrowUp") { e.preventDefault(); show(cur - 1); }
+});
+show(0);
+
+// Stages: guide's pipeline; the example; this repository (from its READMEs, PROCESS.md, verify/ and the measurements in docs/profiling.md).
+const STAGES = [
+  { n: 1, name: "Formalize", sub: "English statement → Lean statement",
+    ex: "<code>IsEven</code> and the statement of <code>even_add</code>, written by hand. Mathlib has <code>Even</code>; the guide defines its own.",
+    repo: [
+      ["ok", "done", "Each project's statement is one file that imports only Mathlib (<code>OrbitStatement.lean</code>), plus a challenge file with <code>sorry</code>."],
+      ["warn", "gap stated", "orbit-closure's definitions are copied from another repository, not taken from Mathlib. The README says they were read, not machine-checked."]
+    ] },
+  { n: 2, name: "Search", sub: "humans, tactics or AI ↔ elaborator",
+    ex: "Four tactics. The theorem takes 6.8 ms, kernel included; typeclass inference is 2.9 ms of the file.",
+    repo: [
+      ["info", "AI-written", "Most proofs and text are written by AI; each project's <code>PROCESS.md</code> says by whom."],
+      ["ok", "measured", "<code>lean_profile.py</code>: <code>Bridge.lean</code> takes 40.5 s, of which typeclass inference 20.5 s. In <code>MS.conj</code> it is 80%."],
+      ["warn", "not applied", "Seven instances given by hand cut <code>MS.conj</code> from 11.1 s to 8.3 s. Tested in a copy only."]
+    ] },
+  { n: 3, name: "Check", sub: "proof term → Lean kernel", kernel: true,
+    ex: "Kernel 0.3 ms. No axioms.",
+    repo: [
+      ["ok", "done", "Clean offline <code>lake build</code> (9,037 jobs for orbit-closure). Axioms only <code>propext</code>, <code>Classical.choice</code>, <code>Quot.sound</code>; no <code>native_decide</code>."],
+      ["ok", "measured", "Kernel 1.8 s of Bridge.lean. <code>lean_perf.py</code>: in a kernel-heavy file, 62% of samples are under <code>type_checker::whnf</code>."]
+    ] },
+  { n: 4, name: "Recheck", sub: "recompile, comparator, third-party kernels",
+    ex: "Not done for the example.",
+    repo: [
+      ["ok", "done", "Second kernel: nanoda, an independent implementation, on the exported proofs (80,114 declarations for orbit-closure), with 15 and 16 tampered copies, all rejected."],
+      ["bad", "not run", "<code>comparator.json</code> is in both projects, but the comparator has not been run."],
+      ["bad", "not done", "No rebuild on a second machine, and no human review of the 73,000 lines of vp-vnp orbit-closure rests on."],
+      ["info", "kept apart", "<code>dep_cache.py</code> restores builds for speed only; the recheck builds from source."]
+    ] }
+];
+document.getElementById("stages").innerHTML = STAGES.map(s => `
+  <div class="panel stage${s.kernel ? " kernel" : ""}">
+    <div class="name"><span class="num">stage ${s.n}</span><h3>${s.name}</h3><span class="foot">${s.sub}</span></div>
+    <div><div class="col-h">EvenSum.lean</div><p style="font-size:14px">${s.ex}</p></div>
+    <div><div class="col-h">formal-math</div><ul class="items">${s.repo.map(([c, l, t]) => `<li><span class="chip ${c}">${l}</span><span>${t}</span></li>`).join("")}</ul></div>
+  </div>`).join("");
+</script>
+
+</body>
+</html>
