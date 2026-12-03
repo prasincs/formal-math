@@ -1,0 +1,128 @@
+Resolving dependencies
+Building SLGapChallenge
+⚠ [18250/18254] Replayed SLGapStatement
+warning: SLGapStatement.lean: imports `Mathlib` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: SLGapStatement.lean:44:14: Unused tactic linter: `all_goals` can be removed.
+
+Note: This linter can be disabled with `set_option linter.unusedTactic false`
+⚠ [18251/18254] Ran SLGapStatement:irArts
+warning: SLGapStatement.lean: imports `Mathlib` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+⚠ [18252/18254] Replayed SLGapChallenge
+warning: SLGapChallenge.lean:8:8: declaration uses `sorry`
+warning: SLGapChallenge.lean:11:8: declaration uses `sorry`
+warning: SLGapChallenge.lean:14:8: declaration uses `sorry`
+Build completed successfully (18254 jobs).
+Exporting #[Quot, Quot.mk, Quot.lift, Quot.ind, single_level_lower, single_level_lower_ts, single_level_gap, propext, Quot.sound, Classical.choice, Nat.add, Nat.sub, Nat.mul, Nat.pow, Nat.gcd, Nat.div, Nat.mod, Nat.beq, Nat.ble, Nat.land, Nat.lor, Nat.xor, Nat.shiftLeft, Nat.shiftRight, String.ofList, Char.ofNat, List, eagerReduce, Nat, String, String.mk, Char, optParam, autoParam, semiOutParam, outParam] from SLGapChallenge
+Building SLGapMain
+⚠ [18250/18256] Replayed SLGapStatement
+warning: SLGapStatement.lean: imports `Mathlib` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: SLGapStatement.lean:44:14: Unused tactic linter: `all_goals` can be removed.
+
+Note: This linter can be disabled with `set_option linter.unusedTactic false`
+⚠ [18251/18256] Ran SLGapStatement:irArts
+warning: SLGapStatement.lean: imports `Mathlib` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+⚠ [18252/18256] Built SLGapProof (10s)
+warning: SLGapProof.lean:14:0: automatically included section variable(s) unused in theorem `SingleLevelGap.val_gate`:
+  [DecidableEq X]
+  [DecidableEq Y]
+consider restructuring your `variable` declarations so that the variables are not in scope or explicitly omit them:
+  omit [DecidableEq X] [DecidableEq Y] in theorem ...
+
+Note: This linter can be disabled with `set_option linter.unusedSectionVars false`
+warning: SLGapProof.lean:21:0: automatically included section variable(s) unused in theorem `SingleLevelGap.andFree_gate`:
+  [DecidableEq X]
+  [DecidableEq Y]
+consider restructuring your `variable` declarations so that the variables are not in scope or explicitly omit them:
+  omit [DecidableEq X] [DecidableEq Y] in theorem ...
+
+Note: This linter can be disabled with `set_option linter.unusedSectionVars false`
+warning: SLGapProof.lean:36:0: automatically included section variable(s) unused in theorem `SingleLevelGap.wind`:
+  [DecidableEq X]
+  [DecidableEq Y]
+consider restructuring your `variable` declarations so that the variables are not in scope or explicitly omit them:
+  omit [DecidableEq X] [DecidableEq Y] in theorem ...
+
+Note: This linter can be disabled with `set_option linter.unusedSectionVars false`
+warning: SLGapProof.lean:61:0: automatically included section variable(s) unused in theorem `SingleLevelGap.val_inl`:
+  [DecidableEq X]
+  [DecidableEq Y]
+consider restructuring your `variable` declarations so that the variables are not in scope or explicitly omit them:
+  omit [DecidableEq X] [DecidableEq Y] in theorem ...
+
+Note: This linter can be disabled with `set_option linter.unusedSectionVars false`
+warning: SLGapProof.lean:180:58: Variable name `hC4` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _hC4
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+warning: SLGapProof.lean:558:0: automatically included section variable(s) unused in theorem `SingleLevelGap.Hr_c4`:
+  [Fintype F]
+  [Algebra (ZMod 2) F]
+consider restructuring your `variable` declarations so that the variables are not in scope or explicitly omit them:
+  omit [Fintype F] [Algebra (ZMod 2) F] in theorem ...
+
+Note: This linter can be disabled with `set_option linter.unusedSectionVars false`
+warning: SLGapProof.lean:584:0: automatically included section variable(s) unused in theorem `SingleLevelGap.ad_ex`:
+  [Fintype F]
+  [DecidableEq F]
+consider restructuring your `variable` declarations so that the variables are not in scope or explicitly omit them:
+  omit [Fintype F] [DecidableEq F] in theorem ...
+
+Note: This linter can be disabled with `set_option linter.unusedSectionVars false`
+warning: SLGapProof.lean:589:0: automatically included section variable(s) unused in theorem `SingleLevelGap.ad_inj`:
+  [Fintype F]
+  [DecidableEq F]
+consider restructuring your `variable` declarations so that the variables are not in scope or explicitly omit them:
+  omit [Fintype F] [DecidableEq F] in theorem ...
+
+Note: This linter can be disabled with `set_option linter.unusedSectionVars false`
+warning: SLGapProof.lean:652:0: automatically included section variable(s) unused in theorem `SingleLevelGap.coord`:
+  [Fintype F]
+  [DecidableEq F]
+consider restructuring your `variable` declarations so that the variables are not in scope or explicitly omit them:
+  omit [Fintype F] [DecidableEq F] in theorem ...
+
+Note: This linter can be disabled with `set_option linter.unusedSectionVars false`
+⚠ [18254/18256] Built SLGapMain (5.4s)
+warning: SLGapMain.lean:7:53: Variable name `m` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _m
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+warning: SLGapMain.lean:10:62: Variable name `m` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _m
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+info: SLGapMain.lean:16:0: 'single_level_lower' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: SLGapMain.lean:17:0: 'single_level_lower_ts' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: SLGapMain.lean:18:0: 'single_level_gap' depends on axioms: [propext, Classical.choice, Quot.sound]
+Build completed successfully (18256 jobs).
+Exporting #[Quot, Quot.mk, Quot.lift, Quot.ind, single_level_lower, single_level_lower_ts, single_level_gap, propext, Quot.sound, Classical.choice, Nat.add, Nat.sub, Nat.mul, Nat.pow, Nat.gcd, Nat.div, Nat.mod, Nat.beq, Nat.ble, Nat.land, Nat.lor, Nat.xor, Nat.shiftLeft, Nat.shiftRight, String.ofList, Char.ofNat, List, eagerReduce, Nat, String, String.mk, Char, optParam, autoParam, semiOutParam, outParam] from SLGapMain
+Running nanoda kernel on solution
+nanoda kernel accepts the solution
+Running Lean paranoid kernel on solution
+Lean paranoid kernel accepts the solution
+Running lean4lean kernel on solution
+[anonymous]:thmDecl IntermediateField.algHomAdjoinIntegralEquiv_symm_apply_gen: lean4lean took 119610
+checked 31838 declarations
+lean4lean kernel accepts the solution
+Running nanoda kernel on solution
+nanoda kernel accepts the solution
+Running con-leche kernel on solution
+con-leche: 1 inductive blocks modelled in-process: Lean.Syntax (30 generated records, checked by the fold as declarations and not counted as records of the file)
+con-leche: 2 declarations hoisted ahead of the pinned Nat operations they ground: Nat.mul._f, Nat.mul
+con-leche: accepted 31837 declarations (--verified)
+con-leche kernel accepts the solution
+Running con-ron kernel on solution
+con-ron: 1 inductive blocks modelled in-process: Lean.Syntax (30 generated records, checked by the fold as declarations and not counted as records of the file)
+con-ron: 2 declarations hoisted ahead of the pinned Nat operations they ground: Nat.mul._f, Nat.mul
+con-ron: accepted 31837 declarations (--verified)
+con-ron kernel accepts the solution
+Running Lean default kernel on solution
+Lean default kernel accepts the solution
+Your solution is okay!
+EXIT 0

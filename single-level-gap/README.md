@@ -55,7 +55,7 @@ Revision 2 and the journal version, without comment. Not read: Revision 1 (downl
     lake build                  # Lean 4.36.0, Mathlib fc4f59e5 (its v4.36.0 release)
 
 `SLGapMain.lean` prints the axioms of the three theorems: `propext`, `Classical.choice`, `Quot.sound`. Second kernel: nanoda checked the export of the three theorems (33,301 declarations) and rejected
-all 16 tampered copies in `verify/nanoda.json`, each of which changes what is claimed; see `verify/nanoda.log`. How it was made: [PROCESS.md](PROCESS.md).
+all 16 tampered copies in `verify/nanoda.json`, each of which changes what is claimed; see `verify/nanoda.log`. On 2026-12-03 `lake comparator --paranoid` (Lean 4.36.0) passed, with seven checkers accepting, and a control with one changed statement was rejected; see `verify/comparator.md`. How it was made: [PROCESS.md](PROCESS.md).
 
 ## The paper
 
