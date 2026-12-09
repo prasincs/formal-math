@@ -5,10 +5,12 @@ on:
     branches: [main]
     paths:
       - "tools/**"
+      - "docs/visualizations/**"
       - ".github/workflows/tools.yml"
   pull_request:
     paths:
       - "tools/**"
+      - "docs/visualizations/**"
       - ".github/workflows/tools.yml"
   workflow_dispatch:
 
@@ -33,7 +35,7 @@ jobs:
       - name: Allow user-space perf sampling (paranoid 2, as documented)
         run: sudo sysctl -w kernel.perf_event_paranoid=2
 
-      - name: Smoke tests, perf included
+      - name: Smoke tests, perf, docs pages and the even-sum sources included
         env:
           LEAN_PERF_IMAGE: lean-perf
         run: python3 -m unittest discover -s tools/tests -v

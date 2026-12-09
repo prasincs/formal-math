@@ -165,6 +165,49 @@ class TimelineMatching(unittest.TestCase):
             lean_timeline.decl_lines(src, "baz")
 
 
+class Options(unittest.TestCase):
+    """Which `-D` flags the tools pass to Lean: from lakefile.toml, from --opt, and refusing to guess otherwise."""
+    def project(self, **files):
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        for name, text in files.items():
+            (d / name.replace("_", ".")).write_text(text)
+        return d
+
+    def test_package_options_then_extra(self):
+        d = self.project(lakefile_toml='name = "p"\n[leanOptions]\nautoImplicit = false\nmaxHeartbeats = 400000\n')
+        self.assertEqual(lean_profile.lean_options(d, ["-DmaxHeartbeats=0"]), ["-DautoImplicit=false", "-DmaxHeartbeats=400000", "-DmaxHeartbeats=0"])
+        self.assertEqual(lean_profile.lean_options(d, ["-Dx=1"], no_lakefile=True), ["-Dx=1"])
+
+    def test_lean_lakefile_is_not_guessed(self):
+        d = self.project(lakefile_lean="import Lake\nopen Lake DSL\npackage p where\n  leanOptions := #[⟨`autoImplicit, false⟩]\n")
+        with self.assertRaises(SystemExit) as e:
+            lean_profile.lean_options(d, ["-DautoImplicit=false"])
+        self.assertIn("lakefile.lean is a program", str(e.exception))
+        self.assertEqual(lean_profile.lean_options(d, ["-DautoImplicit=false"], no_lakefile=True), ["-DautoImplicit=false"])
+
+    def test_library_options_are_not_guessed(self):
+        d = self.project(lakefile_toml='name = "p"\n[[lean_lib]]\nname = "L"\nleanOptions = { autoImplicit = false }\n')
+        with self.assertRaises(SystemExit) as e:
+            lean_profile.lean_options(d)
+        self.assertIn("lean_lib L", str(e.exception))
+
+    def test_option_syntax(self):
+        self.assertEqual(lean_profile.option("pp.all=true"), "-Dpp.all=true")
+        for bad in ("-o=x", "x", "a b=1", "x=", "x=1 2", "x=1\n-o"):
+            with self.assertRaises(__import__("argparse").ArgumentTypeError, msg=bad):
+                lean_profile.option(bad)
+
+    def test_cli_refuses_a_lean_lakefile_before_running_lean(self):
+        d = self.project(lakefile_lean="import Lake\nopen Lake DSL\npackage p\n", **{"A_lean": "theorem t : True := trivial\n"})
+        for name, args in (("lean_profile.py", []), ("lean_timeline.py", ["t"])):
+            r = tool(name, d, "A.lean", *args, cwd=d)
+            self.assertNotEqual(r.returncode, 0, name)
+            self.assertIn("--no-lakefile-options", r.stderr, name)
+        r = tool("lean_profile.py", d, "A.lean", "--opt=-o=1", cwd=d)
+        self.assertIn("expected NAME=VALUE", r.stderr)
+
+
 class PerfReport(unittest.TestCase):
     def test_template_arguments_elided(self):
         self.assertEqual(lean_perf.short("std::__1::__hash_table<std::__1::pair<a, b<c>>, d>::find<lean::expr>"), "std::__1::__hash_table<…>::find<…>")

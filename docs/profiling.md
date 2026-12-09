@@ -1,11 +1,12 @@
 # Profiling a Lean file
 
-Four tools in `tools/`, all run against one project folder so that its `lean-toolchain`, `LEAN_PATH` and the `leanOptions` of
+Five tools in `tools/`, all run against one project folder so that its `lean-toolchain`, `LEAN_PATH` and the `leanOptions` of
 `lakefile.toml` apply. Build the imports first (`lake build`). Smoke tests: `python3 -m unittest discover -s tools/tests -v`.
 
 | Tool | Question | Source of the numbers |
 |---|---|---|
 | `lean_profile.py PROJECT FILE [THRESHOLD_MS]` | which declarations are slow, and is it elaboration or the kernel | Lean's own profiler and trace spans |
+| `lake_buildtime.py PROJECT -- lake build` | which modules a whole build waits on, and what an edit costs | Lake's `Built <module> (<time>)` lines and the sources' `import` lines |
 | `lean_timeline.py PROJECT FILE DECL` | within one proof: when each line ran, what it expanded into, which instance searches it made | Lean's trace spans with their timestamps (`trace.profiler.output`) |
 | `lean_perf.py PROJECT FILE` | where inside the Lean binary the time goes (C++ kernel, runtime) | `perf record -e cpu-clock:u --call-graph dwarf` |
 | `lean_twin.py FILE OUT_DIR --eval EXPR` | what kernel-oriented definitions compute, at native speed | a compiled copy of the definitions |
@@ -35,14 +36,54 @@ are not reported, so the kernel column undercounts what the *type checking* tota
    queue; and a kernel span can include waiting on earlier tasks. Per-declaration numbers inflated about 20× have been
    observed; how much depends on the file and the number of threads. `-DElab.async=false` makes every span the work of its own
    command. `lean_profile.py --async` keeps the default, to show the difference.
-2. **`trace.profiler.output` (Firefox profiler JSON) has no declaration names.** Its frames are named by syntax kind
-   (`Elab.command: Lean.Parser.Command.theorem`), so it cannot attribute time to declarations.
-3. **`lake env lean` does not apply the lakefile's `leanOptions`.** The tools pass them from `lakefile.toml` as `-D` options. A
-   `lakefile.lean` is not read.
+2. **`trace.profiler.output` (Firefox profiler JSON) has no declaration names by default.** Its frames are named by syntax
+   kind (`Elab.command: Lean.Parser.Command.theorem`). With `-Dtrace.profiler.output.pp=true` each frame also carries its
+   message, such as `Elab.definition.header: MS.conj`; `lean_timeline.py` relies on that. Formatting the messages slows
+   Lean's exit several times over.
+3. **`lake env lean` does not apply the lakefile's `leanOptions`.** The tools pass the package's options from `lakefile.toml`
+   as `-D` flags, followed by any `--opt NAME=VALUE`.
+   - The tools stop instead of guessing when the options cannot be read: for a `lakefile.lean` (a program), and for a
+     `lean_lib` with its own `leanOptions` (which apply only to its modules).
+   - In those cases, pass the options with `--opt` and add `--no-lakefile-options`.
+   - Running with the wrong options would profile a different elaboration: `maxHeartbeats`, `autoImplicit` and the
+     `pp`/`linter` options all change what Lean does.
 4. **`X in cmd` is reported twice by Lean.** For example `set_option maxHeartbeats N in theorem t ...`: the inner command is one
    message, and the `... in` wrapper is another whose time contains it. The tool skips the wrapper.
 5. **The interpreter has a recursion limit.** `#eval` of continuation-passing code aborts with "deep recursion was detected at
    'interpreter'", even with a large `--tstack`; see `lean_twin.py` below.
+
+## `lake_buildtime.py`: a whole build
+
+Lake prints each compiled module's time (`✔ [n/N] Built Bridge (25s)`). `lake_buildtime.py` runs the build, stamps each line
+as it arrives, and reads the import lines of the sources. It reports:
+- the summed compile time against the wall time, and how many modules ran at once;
+- the **longest import chain**: the path whose times add up to the most. No number of cores builds faster than that;
+- with `--from MODULE`, what editing that module costs: every module importing it, transitively, rebuilds, and the longest
+  chain from it is the wall-time floor of an edit-and-build loop.
+
+On `orbit-closure`, with its own modules removed (`rm -rf .lake/build`) and its dependencies already built, on the 4-core VM:
+
+```
+$ python3 ../tools/lake_buildtime.py . --from Bridge -- lake build
+5 modules compiled, 48.6 module-seconds, 47.5 s wall
+parallelism: mean 1.0 modules at once, peak 2
+longest import chain: 42.3 s (89% of the wall time), 4 modules
+       5.3  OrbitStatement
+      25.0  Bridge
+       7.3  Variants
+       4.7  OrbitMain
+...
+editing Bridge: 4 modules rebuild, 43.3 module-seconds; chain floor 37.0 s: Bridge → Variants → OrbitMain
+```
+
+The build is chain-bound: the chain is 89% of the wall time, and on average one core of four was busy. More cores would not
+help. Making `Bridge` faster, or splitting it into modules that do not import each other, would.
+
+The same build run first after the machine had been idle took 466 s of wall time and 313 module-seconds, 6.5 times as long
+per module; the cause was not established. Time a build twice before comparing.
+
+Lake prints no time for modules it replays or restores from a cache, so time a cold build. Its times are rounded down to
+whole seconds above 10 s.
 
 ## `lean_timeline.py`: one proof, line by line
 

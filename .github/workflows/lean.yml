@@ -1,0 +1,73 @@
+name: lean
+
+# Builds each project a change touches, with its errors and warnings annotated inline on the pull request
+# (tools/lean_annotate.py). A `sorry` in a default target is an error; the challenge files, which hold the statements with
+# `sorry`, are not default targets.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      projects: ${{ steps.pick.outputs.projects }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          all=$(for f in */lakefile.toml; do dirname "$f"; done)
+          if [ "$EVENT" = pull_request ]; then
+            changed=$(git diff --name-only "$BASE"...HEAD)
+            if echo "$changed" | grep -qE '^(tools/lean_annotate\.py|\.github/workflows/lean\.yml)$'; then
+              picked=$all
+            else
+              picked=$(for p in $all; do echo "$changed" | grep -q "^$p/" && echo "$p"; done)
+            fi
+          else
+            picked=$all
+          fi
+          echo "projects=$(printf '%s\n' $picked | python3 -c 'import json,sys; print(json.dumps([l for l in sys.stdin.read().split() if l]))')" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: changes
+    if: needs.changes.outputs.projects != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        project: ${{ fromJSON(needs.changes.outputs.projects) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install elan
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/v4.0.0/elan-init.sh -o /tmp/elan-init.sh
+          sh /tmp/elan-init.sh -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch Mathlib's build cache
+        env:
+          PROJECT: ${{ matrix.project }}
+        run: cd "$PROJECT" && lake exe cache get
+
+      - name: Build, annotating errors and warnings
+        env:
+          PROJECT: ${{ matrix.project }}
+        run: python3 tools/lean_annotate.py --project "$PROJECT" --sorry-error -- lake build

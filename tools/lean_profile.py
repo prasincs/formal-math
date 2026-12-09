@@ -1,8 +1,8 @@
 """Where a Lean file spends its time: category totals and a ranked table of declarations.
 
-    python3 tools/lean_profile.py PROJECT FILE [THRESHOLD_MS] [--async] [--top N] [--json OUT]
+    python3 tools/lean_profile.py PROJECT FILE [THRESHOLD_MS] [--async] [--top N] [--json OUT] [--opt NAME=VALUE ...]
 
-Runs `lake env lean` from PROJECT (its toolchain, LEAN_PATH and the `leanOptions` of lakefile.toml) once, with
+Runs `lake env lean` from PROJECT (its toolchain, LEAN_PATH, the `leanOptions` of lakefile.toml and any `--opt`) once, with
 `-Dprofiler=true` (category totals, on stderr) and `--json -DElab.async=false -Dtrace.profiler=true
 -Dtrace.profiler.threshold=THRESHOLD_MS` (trace messages, on stdout). Each top-level `[Elab.command] [t]` message is one
 command's wall time, elaboration and kernel together (for `X in cmd` only `cmd` is counted, not the wrapper); the `[Kernel] [t] typechecking declarations [..]` spans inside it are
@@ -38,12 +38,41 @@ def owner(name):
     return name
 
 
-def lean_options(project):
+OPTION = re.compile(r"^([A-Za-z_][\w.]*)=([^\s]+)$")
+
+
+def option(s):
+    """`--opt NAME=VALUE` → `-DNAME=VALUE`; the name must be an option name, so the argument cannot smuggle in another flag."""
+    if not OPTION.match(s):
+        raise argparse.ArgumentTypeError(f"expected NAME=VALUE, got {s!r}")
+    return f"-D{s}"
+
+
+def add_option_args(ap):
+    ap.add_argument("--opt", dest="opts", action="append", type=option, default=[], metavar="NAME=VALUE",
+                    help="a Lean option, after those of lakefile.toml (repeatable)")
+    ap.add_argument("--no-lakefile-options", dest="no_lakefile", action="store_true",
+                    help="do not read options from the lakefile; use only --opt")
+
+
+def lean_options(project, extra=(), no_lakefile=False):
+    """`-D` flags for the package's `leanOptions` in lakefile.toml, then `extra`. Exits rather than guess where the lakefile's
+    options cannot be read: a lakefile.lean (a program), or a `lean_lib` with its own `leanOptions` (they apply only to its
+    modules)."""
+    if no_lakefile:
+        return list(extra)
     toml = project / "lakefile.toml"
-    if not toml.exists():
-        return []
-    opts = tomllib.loads(toml.read_text()).get("leanOptions", {})
-    return [f"-D{k}={str(v).lower() if isinstance(v, bool) else v}" for k, v in opts.items()]
+    if toml.exists():
+        conf = tomllib.loads(toml.read_text())
+        if libs := [lib.get("name", "?") for lib in conf.get("lean_lib", []) if lib.get("leanOptions")]:
+            sys.exit(f"lean_lib {', '.join(libs)} in {toml} sets its own leanOptions, which apply only to its modules: pass the ones "
+                     "that apply to this file with --opt NAME=VALUE and add --no-lakefile-options")
+        opts = conf.get("leanOptions", {})
+        return [f"-D{k}={str(v).lower() if isinstance(v, bool) else v}" for k, v in opts.items()] + list(extra)
+    if (project / "lakefile.lean").exists():
+        sys.exit(f"{project}/lakefile.lean is a program, so its leanOptions are not read: pass them with --opt NAME=VALUE and add "
+                 "--no-lakefile-options (alone, for none)")
+    return list(extra)
 
 
 def parse_totals(stderr):
@@ -86,9 +115,9 @@ def parse_command(msg):
     return {"ms": float(head[3]) * 1e3, "kernel_ms": kernel * 1e3, "line": msg["pos"]["line"], "end_line": end, "decl": name}
 
 
-def run(project, file, threshold, asynch):
+def run(project, file, threshold, asynch, opts=()):
     cmd = ["lake", "env", "lean", "--json", "-Dprofiler=true", f"-DElab.async={str(asynch).lower()}", "-Dtrace.profiler=true",
-           f"-Dtrace.profiler.threshold={threshold}", *lean_options(project), str(file)]
+           f"-Dtrace.profiler.threshold={threshold}", *opts, str(file)]
     r = subprocess.run(cmd, cwd=project, text=True, capture_output=True)
     rows, errors = [], []
     for line in r.stdout.splitlines():
@@ -113,12 +142,13 @@ def main():
     ap.add_argument("--async", dest="asynch", action="store_true", help="keep Elab.async=true (inflated spans; for comparison)")
     ap.add_argument("--top", type=int, default=30)
     ap.add_argument("--json", type=pathlib.Path, help="also write rows and totals here")
+    add_option_args(ap)
     a = ap.parse_args()
     project = a.project.resolve()
     file = a.file if a.file.is_absolute() else (pathlib.Path.cwd() / a.file).resolve()
     if not file.exists():
         file = project / a.file
-    rows, totals = run(project, file, a.threshold_ms, a.asynch)
+    rows, totals = run(project, file, a.threshold_ms, a.asynch, lean_options(project, a.opts, a.no_lakefile))
     if not rows:
         sys.exit(f"no [Elab.command] spans above {a.threshold_ms} ms")
     rows.sort(key=lambda r: -r["ms"])

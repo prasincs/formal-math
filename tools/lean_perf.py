@@ -2,7 +2,7 @@
 
     python3 tools/lean_perf.py PROJECT FILE [--container IMAGE] [--runtime docker|podman] [--out DIR] [--top N]
 
-Runs `lean -j1 -DElab.async=false` (plus the `leanOptions` of lakefile.toml) with the toolchain and LEAN_PATH of
+Runs `lean -j1 -DElab.async=false` (plus the `leanOptions` of lakefile.toml and any `--opt`) with the toolchain and LEAN_PATH of
 `lake env` in PROJECT under `perf record -e cpu-clock:u --call-graph dwarf`, then prints `perf report --no-children` (self) and `--children`
 (inclusive) by symbol. `cpu-clock` is a software event: it works in a VM without hardware counters and with
 kernel.perf_event_paranoid = 2, which forbids kernel samples: hence `:u` (user space only; perf 6.1 does not fall back to it). libleanshared ships with symbols, so the kernel's C++ functions show by name.
@@ -20,7 +20,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
-from lean_profile import lean_options  # noqa: E402
+from lean_profile import add_option_args, lean_options  # noqa: E402
 
 ROW = re.compile(r"^\s+(\d+\.\d+)%\s+(?:(\d+\.\d+)%\s+)?(\S+)\s+\[[.k]\]\s+(.*)$")  # children% [self%] dso [.] symbol
 
@@ -56,14 +56,16 @@ def main():
     ap.add_argument("--out", type=pathlib.Path, default=pathlib.Path("perf-out"))
     ap.add_argument("--top", type=int, default=25)
     ap.add_argument("--freq", type=int, default=499)
+    add_option_args(ap)
     a = ap.parse_args()
     project = a.project.resolve()
+    opts = lean_options(project, a.opts, a.no_lakefile)
     file = (project / a.file).resolve() if (project / a.file).exists() else a.file.resolve()
     out = a.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     prefix = pathlib.Path(lake_env(project, "lean", "--print-prefix")).resolve()
     lean_path = lake_env(project, "printenv", "LEAN_PATH")
-    lean = [str(prefix / "bin" / "lean"), "-j1", "-DElab.async=false", *lean_options(project), str(file)]
+    lean = [str(prefix / "bin" / "lean"), "-j1", "-DElab.async=false", *opts, str(file)]
     data = out / "perf.data"
     # libleanshared has no frame pointers, so frame-pointer unwinding (-g) stops at the leaf and the inclusive table equals the
     # self table; it has DWARF debug info, so unwind with that.
