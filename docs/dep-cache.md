@@ -17,11 +17,18 @@ every fresh checkout. For `orbit-closure` that is `vp-vnp`: 321 modules, about 4
 
     LAKE_CACHE_DIR=<dir> LAKE_ARTIFACT_CACHE=true LAKE_RESTORE_ARTIFACTS=true lake build
 
-- **How it works.** Outputs are stored under `<dir>` by content hash and looked up by Lake's hash of a module's inputs: its
-  source, its imports' outputs, the toolchain and the options, but not its path.
-- **Checked here on a three-module project.** A fresh copy at another path with an empty `.lake` built in 0.15 s with
-  nothing recompiled. After an edit, only the edited module and its importer were rebuilt.
-- **Scope.** It covers the root package's modules, not its dependencies, so the two tools complement each other.
+- **How it works.** Outputs are stored under `<dir>` by content hash and looked up by Lake's hash of a module's inputs. The
+  path is not one of those inputs: the test below finds the outputs again from a copy at another path.
+- **What `tools/tests/test_lake_cache.py` checks** on every CI run, using the fixtures' toolchain:
+  - a copy of the same sources at another path compiles nothing, and `lake env lean` can import its modules;
+  - a module edited to be false (a kernel-decided `= true` flipped to `= false`) is rejected, although its good output is
+    cached;
+  - reverting it compiles nothing;
+  - a one-line edit rebuilds only that module and the module importing it.
+- **`LAKE_RESTORE_ARTIFACTS=true` is needed to use the modules.** Without it, Lake considers the project built but writes
+  only `.ilean` and trace files into `.lake/build`, so `lake env lean` cannot import the modules.
+- **Scope.** It covers the root package's modules; `dep_cache.py` covers a dependency's. To test that a falsified module is
+  rejected, make that module itself fail: changing a statement can leave it provable, so that only an importer fails.
 - **Trust.** The same caveat as below applies: restored outputs are trusted, not re-checked by the kernel.
 
 ## What is in the archive

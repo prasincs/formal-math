@@ -95,6 +95,16 @@ class Commands(unittest.TestCase):
         self.assertIn("1 errors, 0 warnings", s)
 
 
+class Arguments(unittest.TestCase):
+    def test_the_command_after_dashes_is_not_parsed(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        r = subprocess.run([sys.executable, str(TOOLS / "lean_annotate.py"), "--project", d, "--root", d, "--", "echo", "--log", "--info"],
+                           text=True, capture_output=True, env=os.environ | {"GITHUB_STEP_SUMMARY": os.devnull})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("--log --info", r.stdout)  # echo got them; the tool did not
+
+
 class Build(unittest.TestCase):
     def setUp(self):
         if not shutil.which("lake"):

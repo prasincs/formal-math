@@ -112,9 +112,9 @@ def main():
     ap.add_argument("--log", type=pathlib.Path, help="read a saved build log instead of running a command")
     ap.add_argument("--sorry-error", action="store_true")
     ap.add_argument("--info", action="store_true")
-    ap.add_argument("cmd", nargs=argparse.REMAINDER)
-    a = ap.parse_args()
-    cmd = a.cmd[1:] if a.cmd[:1] == ["--"] else a.cmd
+    argv = sys.argv[1:]
+    split = argv.index("--") if "--" in argv else len(argv)
+    a, cmd = ap.parse_args(argv[:split]), argv[split + 1:]  # the build command, after `--`, is never parsed as options
     if bool(cmd) == bool(a.log):
         ap.error("give either a command after -- or --log")
     project = a.project.resolve()
