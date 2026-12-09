@@ -1,6 +1,6 @@
 """One declaration's proof on a timeline: when each source line ran, its instance searches, and what Lean expanded it into.
 
-    python3 tools/lean_timeline.py PROJECT FILE DECL [--threshold MS] [--out OUT.json] [--top N]
+    python3 tools/lean_timeline.py PROJECT FILE DECL [--threshold MS] [--out OUT.json] [--top N] [--opt NAME=VALUE ...]
 
 Runs `lake env lean` from PROJECT once, synchronously (`-DElab.async=false`), with `-Dtrace.profiler.output=…` and
 `.pp=true`: Lean writes every trace span above THRESHOLD_MS with its real start and stop time (Firefox Profiler format) and
@@ -30,7 +30,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from lean_profile import lean_options  # noqa: E402
+from lean_profile import add_option_args, lean_options  # noqa: E402
 
 TACTIC = re.compile(r"^(Lean\.Parser\.Tactic|Lean\.cdot|Mathlib\.Tactic|Batteries\.Tactic)|^«?tactic")
 PLUMBING = {"tacticSeq", "tacticSeq1Indented", "tacticSeqBracketed", "paren", "withAnnotateState"}
@@ -200,12 +200,12 @@ def decl_lines(text, decl):
     return first + 1, last
 
 
-def run(project, file, decl, threshold):
+def run(project, file, decl, threshold, opts=()):
     first, last = decl_lines(file.read_text(), decl)
     with tempfile.TemporaryDirectory() as tmp:
         out = pathlib.Path(tmp) / "profile.json"
         cmd = ["lake", "env", "lean", "-DElab.async=false", "-Dtrace.profiler=true", f"-Dtrace.profiler.threshold={threshold}",
-               f"-Dtrace.profiler.output={out}", "-Dtrace.profiler.output.pp=true", *lean_options(project), str(file)]
+               f"-Dtrace.profiler.output={out}", "-Dtrace.profiler.output.pp=true", *opts, str(file)]
         r = subprocess.run(cmd, cwd=project, text=True, capture_output=True)
         if r.returncode:
             sys.exit("lean failed:\n" + (r.stdout + r.stderr)[-3000:])
@@ -234,12 +234,13 @@ def main():
     ap.add_argument("--threshold", type=int, default=1, metavar="MS")
     ap.add_argument("--out", type=pathlib.Path, help="write the timeline as JSON here")
     ap.add_argument("--top", type=int, default=20)
+    add_option_args(ap)
     a = ap.parse_args()
     project = a.project.resolve()
     file = a.file if a.file.is_absolute() else (pathlib.Path.cwd() / a.file).resolve()
     if not file.exists():
         file = project / a.file
-    d = run(project, file, a.decl, a.threshold)
+    d = run(project, file, a.decl, a.threshold, lean_options(project, a.opts, a.no_lakefile))
     timed = [r for r in d["rows"] if "t" in r]
     print(f"{d['decl']} ({d['file']}:{d['line']}–{d['end_line']}): {d['total']:.1f} ms; {len(timed)} of {len(d['rows'])} lines matched a span")
     print(f"{'start ms':>10} {'own ms':>9} {'search ms':>10} {'line':>6}  source")

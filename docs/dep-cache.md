@@ -11,6 +11,19 @@ every fresh checkout. For `orbit-closure` that is `vp-vnp`: 321 modules, about 4
 
     {"vp-vnp": {"url": "https://github.com/<owner>/<repo>/releases/download/<tag>/vp-vnp.tgz", "sha256": "<64 hex>"}}
 
+## The project's own modules: Lake's artifact cache
+
+`dep_cache.py` is for a dependency under `.lake/packages`. For the project's own modules, Lake (here 4.33.1) has a content-addressed cache of its own:
+
+    LAKE_CACHE_DIR=<dir> LAKE_ARTIFACT_CACHE=true LAKE_RESTORE_ARTIFACTS=true lake build
+
+- **How it works.** Outputs are stored under `<dir>` by content hash and looked up by Lake's hash of a module's inputs: its
+  source, its imports' outputs, the toolchain and the options, but not its path.
+- **Checked here on a three-module project.** A fresh copy at another path with an empty `.lake` built in 0.15 s with
+  nothing recompiled. After an edit, only the edited module and its importer were rebuilt.
+- **Scope.** It covers the root package's modules, not its dependencies, so the two tools complement each other.
+- **Trust.** The same caveat as below applies: restored outputs are trusted, not re-checked by the kernel.
+
 ## What is in the archive
 
 Lake considers a module up to date when its outputs and their `.trace` and `.hash` files are present: `lib/**` (`.olean`,

@@ -35,10 +35,17 @@ are not reported, so the kernel column undercounts what the *type checking* tota
    queue; and a kernel span can include waiting on earlier tasks. Per-declaration numbers inflated about 20× have been
    observed; how much depends on the file and the number of threads. `-DElab.async=false` makes every span the work of its own
    command. `lean_profile.py --async` keeps the default, to show the difference.
-2. **`trace.profiler.output` (Firefox profiler JSON) has no declaration names.** Its frames are named by syntax kind
-   (`Elab.command: Lean.Parser.Command.theorem`), so it cannot attribute time to declarations.
-3. **`lake env lean` does not apply the lakefile's `leanOptions`.** The tools pass them from `lakefile.toml` as `-D` options. A
-   `lakefile.lean` is not read.
+2. **`trace.profiler.output` (Firefox profiler JSON) has no declaration names by default.** Its frames are named by syntax
+   kind (`Elab.command: Lean.Parser.Command.theorem`). With `-Dtrace.profiler.output.pp=true` each frame also carries its
+   message, such as `Elab.definition.header: MS.conj`; `lean_timeline.py` relies on that. Formatting the messages slows
+   Lean's exit several times over.
+3. **`lake env lean` does not apply the lakefile's `leanOptions`.** The tools pass the package's options from `lakefile.toml`
+   as `-D` flags, followed by any `--opt NAME=VALUE`.
+   - The tools stop instead of guessing when the options cannot be read: for a `lakefile.lean` (a program), and for a
+     `lean_lib` with its own `leanOptions` (which apply only to its modules).
+   - In those cases, pass the options with `--opt` and add `--no-lakefile-options`.
+   - Running with the wrong options would profile a different elaboration: `maxHeartbeats`, `autoImplicit` and the
+     `pp`/`linter` options all change what Lean does.
 4. **`X in cmd` is reported twice by Lean.** For example `set_option maxHeartbeats N in theorem t ...`: the inner command is one
    message, and the `... in` wrapper is another whose time contains it. The tool skips the wrapper.
 5. **The interpreter has a recursion limit.** `#eval` of continuation-passing code aborts with "deep recursion was detected at
