@@ -43,6 +43,12 @@ class Pages(unittest.TestCase):
             self.assertIsNone(re.search(r"<(script|link|img|iframe)\b[^>]*\b(src|href)=\"(https?:)?//", html), page)
             self.assertNotIn("fetch(", html, page)
 
+    def test_declaration_rows_are_distinct(self):
+        rows = embedded("bridge-profile.html", "DATA")["rows"]
+        self.assertEqual(len({(r["l"], r["e"]) for r in rows}), len(rows))  # one row per command
+        self.assertIn(f">{len(rows)}<", (DOCS / "bridge-profile.html").read_text())  # the tile counts them
+        self.assertIn(f"All {len(rows)}<", (DOCS / "bridge-profile.html").read_text())
+
     def test_timeline_data_is_consistent(self):
         G = embedded("bridge-profile.html", "G")
         rows = [r for r in G["rows"] if "t" in r]

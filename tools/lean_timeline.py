@@ -17,7 +17,8 @@ next line at column 0.) For each matched line it records:
     goals       the slowest instance-search goals inside it, as [goal, ms, count]
 
 Matching is by text, so a line is placed by its first tactic (`rw [h]; rfl` by `rw [h]`), and lines that ran under the
-threshold have no span. Formatting the messages makes Lean's exit several times slower than the run itself. The imports must
+threshold have no span. Time spent outside any tactic (a term-mode proof, a `calc` step's relation) has no line either: the
+largest such spans are listed separately (`unmatched`), with their trace class and the nearest matched line above them. Formatting the messages makes Lean's exit several times slower than the run itself. The imports must
 be built (`lake build`) first. docs/visualizations/bridge-profile.html draws the output.
 """
 import argparse
@@ -157,7 +158,38 @@ def timeline(nodes, root, lines, first):
                    tc=[[rel(a), rel(b)] for a, b in merge([(T[s]["t0"], T[s]["t1"]) for s in searches])],
                    exp=expansion(i, 0, [])[:14],
                    goals=[[g, round(v[0], 1), v[1]] for g, v in sorted(goals.items(), key=lambda kv: -kv[1][0])[:6]])
-    return rows
+    return rows, line_of
+
+
+def unmatched(nodes, root, line_of, top=5):
+    """The largest spans of the proof that contain no matched line: e.g. a `calc` step's relation or a term elaborated
+    outside any tactic. Each is a maximal such subtree, with the nearest matched line above it (if any)."""
+    T, Z = nodes, nodes[root]["t0"]
+    has = {}
+
+    def contains(i):
+        if i not in has:
+            has[i] = i in line_of or any([contains(k) for k in T[i]["kids"]])
+        return has[i]
+    out, todo = [], [k for k in T[root]["kids"] if not T[k]["name"].startswith("Elab.definition.header")]
+    while todo:
+        i = todo.pop()
+        if contains(i):
+            todo += T[i]["kids"]
+            continue
+        p = T[i]["parent"]
+        while p is not None and p not in line_of:
+            p = T[p]["parent"]
+        top_i, d = i, T[i]["t1"] - T[i]["t0"]
+        while T[i]["kids"]:  # down to the child holding at least half the time: the term that took it
+            k = max(T[i]["kids"], key=lambda k: T[k]["t1"] - T[k]["t0"])
+            if T[k]["t1"] - T[k]["t0"] < 0.5 * (T[i]["t1"] - T[i]["t0"]):
+                break
+            i = k
+        label = lambda n: " ".join(T[n]["name"].split("\n")[0].split())[:110]
+        out.append({"span": label(i), "within": label(top_i) if i != top_i else None, "ms": round(d, 1),
+                    "t": [round(T[top_i]["t0"] - Z, 1), round(T[top_i]["t1"] - Z, 1)], "under_line": line_of.get(p)})
+    return sorted(out, key=lambda x: -x["ms"])[:top]
 
 
 def minus(ivs, holes):
@@ -216,13 +248,14 @@ def run(project, file, decl, threshold, opts=()):
     if len(roots) != 1:
         sys.exit(f"{len(roots) or 'no'} commands defining {decl} above {threshold} ms in {file.name}" + ("; use its full name" if roots else ""))
     root = roots[0]
-    rows = timeline(nodes, root, file.read_text().splitlines()[first - 1:last], first)
+    rows, line_of = timeline(nodes, root, file.read_text().splitlines()[first - 1:last], first)
     rel = lambda x: round(x - nodes[root]["t0"], 1)
     part = lambda cls: next(([rel(nodes[k]["t0"]), rel(nodes[k]["t1"])] for k in nodes[root]["kids"] if nodes[k]["name"].startswith(cls)), None)
     header, value, total = part("Elab.definition.header"), part("Elab.definition.value"), rel(nodes[root]["t1"])
     name = next(nodes[k]["name"].partition(": ")[2] for k in nodes[root]["kids"] if nodes[k]["name"].startswith("Elab.definition.header"))
     return {"decl": name, "file": file.name, "line": first, "end_line": last, "threshold_ms": threshold,
-            "total": total, "header": header, "value": value, "after": [value[1], total] if value else None, "rows": rows}
+            "total": total, "header": header, "value": value, "after": [value[1], total] if value else None, "rows": rows,
+            "unmatched": unmatched(nodes, root, line_of)}
 
 
 def main():
@@ -247,6 +280,10 @@ def main():
     for r in sorted(timed, key=lambda r: -own(r)[0])[: a.top]:
         ms, search = own(r)
         print(f"{r['t'][0]:10.1f} {ms:9.1f} {search:10.1f} {r['n']:6}  {r['src'].strip()[:90]}")
+    if d["unmatched"] and d["unmatched"][0]["ms"] >= 1:
+        print("\nlargest spans on no line (terms outside tactics, e.g. a `calc` step's relation):")
+        for u in d["unmatched"]:
+            print(f"{u['t'][0]:10.1f} {u['ms']:9.1f} {'':10} {u['under_line'] or '':>6}  {u['span']}" + (f"  (in {u['within'][:50]})" if u["within"] else ""))
     if a.out:
         a.out.write_text(json.dumps(d, ensure_ascii=False, separators=(",", ":")))
 

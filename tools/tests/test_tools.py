@@ -56,9 +56,23 @@ class Profile(Fixture):
         self.assertIn("import", totals)
 
     def test_empty_table_fails(self):
-        r = tool("lean_profile.py", self.dir, "Slow.lean", 10**6, cwd=self.dir)
+        r = tool("lean_profile.py", self.dir, "Slow.lean", 10**6, "--json", self.dir / "out.json", cwd=self.dir)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("no [Elab.command] spans", r.stderr)
+        self.assertIn("type checking", r.stdout)  # the totals are still printed
+        out = __import__("json").loads((self.dir / "out.json").read_text())
+        self.assertEqual(out["rows"], [])
+        self.assertIn("type checking", out["totals"])
+
+    def test_errors_keep_the_finished_rows(self):
+        (self.dir / "Err.lean").write_text(
+            (self.dir / "Slow.lean").read_text() + "\nset_option maxHeartbeats 1 in\ntheorem hb (a b : Nat) : a + b = b + a := by simp [Nat.add_comm]\n"
+            "theorem bad : 1 = 2 := rfl\n")
+        r = tool("lean_profile.py", self.dir, "Err.lean", 1, cwd=self.dir)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("collatz_small", r.stdout)  # finished before the errors: still reported
+        self.assertIn("lean failed (", r.stderr)
+        self.assertIn("--opt maxHeartbeats=0", r.stderr)
 
     def test_lean_error_fails(self):
         (self.dir / "Bad.lean").write_text("theorem bad : 1 = 2 := rfl\n")
@@ -120,6 +134,59 @@ class Twin(Fixture):
         self.assertIn("Mathlib", str(e.exception))
 
 
+class ProfileParsing(unittest.TestCase):
+    """lean_profile.py against a fake `lake` that replays canned Lean output: truncated JSON, a kernel span that includes
+    waiting, a command reported twice, a private name and one Lean could not print."""
+    FAKE = r'''#!/usr/bin/env python3
+import json, sys
+def cmd(line, end, head, body=""):
+    print(json.dumps({"kind": "trace", "severity": "information", "pos": {"line": line, "column": 0}, "endPos": {"line": end, "column": 0},
+                      "fileName": "F.lean", "data": head + body}))
+cmd(1, 3, "[Elab.command] [120.0] ✅️ theorem waits : True := by", "\n  [Kernel] [110.0] ✅️ typechecking declarations [waits]")
+cmd(5, 6, "[Elab.command] [2.0] ✅️ private def f := 1", "\n  [Elab.definition.value] [1.0] ✅️ _private.F.0.Ns.f")
+cmd(5, 6, "[Elab.command] [1.5] ✅️ private def f := 1", "\n  [Elab.definition.value] [1.0] ✅️ _private.F.0.Ns.f")
+cmd(8, 8, "[Elab.command] [3.0] ✅️ #eval failed to pretty print term (use 'set_option pp.rawOnError true' for details)")
+print('{"kind": "trace", "data": "[Elab.command] [9.0] trunc')
+sys.stderr.write("cumulative profiling times:\n\ttype checking 24s\n\tblocked (unaccounted) 108s\n")
+'''
+
+    def setUp(self):
+        self.dir = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir)
+        (self.dir / "bin").mkdir()
+        lake = self.dir / "bin" / "lake"
+        lake.write_text(self.FAKE)
+        lake.chmod(0o755)
+        (self.dir / "F.lean").write_text("")
+
+    def test_waiting_names_twins_and_truncation(self):
+        env = os.environ | {"PATH": f"{self.dir / 'bin'}:{os.environ['PATH']}"}
+        r = subprocess.run([sys.executable, str(TOOLS / "lean_profile.py"), str(self.dir), "F.lean", "1", "--json", str(self.dir / "o.json")],
+                           cwd=self.dir, env=env, text=True, capture_output=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rows = __import__("json").loads((self.dir / "o.json").read_text())["rows"]
+        self.assertEqual([(x["line"], x["name"]) for x in rows], [(1, "waits"), (8, "(line 8)"), (5, "Ns.f (private)")])
+        self.assertEqual(rows[2]["ms"], 2000.0)  # of the two reports of one command, the longer
+        self.assertRegex(r.stdout, r"110000\.0\* +1  waits")  # 110 s of kernel span against 24 s of kernel time: flagged
+        self.assertIn("Lean counts 108000.0 ms as blocked", r.stdout)
+        self.assertIn("1 lines of Lean's output were not valid JSON", r.stderr)
+
+    def test_names(self):
+        row = lambda d: {"decl": d, "line": 7}
+        self.assertEqual(lean_profile.display_name(row("_private.A.B.0.Ns.f")), "Ns.f (private)")
+        self.assertEqual(lean_profile.display_name(row("Ns.f")), "Ns.f")
+        self.assertEqual(lean_profile.display_name(row("failed to pretty print term (use ...)")), "(line 7)")
+        self.assertEqual(lean_profile.suspicious([{"kernel_ms": 30.0}], {}), set())  # no totals: nothing to compare with
+
+    def test_a_command_reported_twice_counts_once(self):
+        # as Lean reports some commands of orbit-closure/Bridge.lean: a short name without kernel time, the full name with it
+        rows = [{"line": 74, "end_line": 78, "ms": 159.0, "kernel_ms": 0.0, "decl": "Exp.add"},
+                {"line": 74, "end_line": 78, "ms": 158.6, "kernel_ms": 12.0, "decl": "MS.Exp.add"},
+                {"line": 80, "end_line": 101, "ms": 391.0, "kernel_ms": 21.0, "decl": "MS.Exp.mul"}]
+        merged = sorted(lean_profile.merge_twins(rows), key=lambda r: r["line"])
+        self.assertEqual([(r["decl"], r["ms"], r["kernel_ms"]) for r in merged], [("MS.Exp.add", 159.0, 12.0), ("MS.Exp.mul", 391.0, 21.0)])
+
+
 class Timeline(Fixture):
     def test_nested_lines_sit_inside_their_block(self):
         out = self.dir / "t.json"
@@ -140,6 +207,17 @@ class Timeline(Fixture):
         self.assertIn("case", [e["k"] for e in rows[3]["exp"]])  # `have … := by` expands to `refine` and `case`
         self.assertTrue(d["header"][1] <= d["value"][0] and d["after"] == [d["value"][1], d["total"]])
         self.assertIn("5 of 7 lines matched a span", r.stdout)
+
+    def test_time_on_no_line_is_reported(self):
+        out = self.dir / "c.json"
+        r = tool("lean_timeline.py", self.dir, "CalcTerm.lean", "calc_term", "--threshold", 0, "--out", out, cwd=self.dir)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        d = __import__("json").loads(out.read_text())
+        self.assertFalse([x for x in d["rows"] if "t" in x])  # a term-mode proof: no tactic, no line
+        first = d["unmatched"][0]
+        self.assertIn("Lean.calc", first["span"])  # drilled down to the term that took the time
+        self.assertIn("Elab.definition.value", first["within"])
+        self.assertIn("largest spans on no line", r.stdout)
 
     def test_unknown_declaration_fails(self):
         r = tool("lean_timeline.py", self.dir, "Nested.lean", "missing", cwd=self.dir)
