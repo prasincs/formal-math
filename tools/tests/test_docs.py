@@ -49,6 +49,23 @@ class Pages(unittest.TestCase):
         self.assertIn(f">{len(rows)}<", (DOCS / "bridge-profile.html").read_text())  # the tile counts them
         self.assertIn(f"All {len(rows)}<", (DOCS / "bridge-profile.html").read_text())
 
+    def test_published_figures_match_the_data(self):
+        rows = embedded("bridge-profile.html", "DATA")["rows"]
+        total = sum(r["ms"] for r in rows)
+        top3 = sum(sorted((r["ms"] for r in rows), reverse=True)[:3])
+        span = sum(r["ms"] for r in rows if 180 <= r["l"] <= 560)
+        page, prof = (DOCS / "bridge-profile.html").read_text(), (DOCS.parent / "profiling.md").read_text()
+        self.assertIn(f"summing to {total / 1000:.1f} s", page)
+        self.assertIn(f"{total:10.1f}", prof)  # the worked example's sum line
+        self.assertIn(f"take {round(top3 / total * 100)}% of the commands' time", prof)
+        self.assertIn(f"({round(span / total * 100)}%) is in commands that start between lines 180 and 560", page)
+
+    def test_chart_labels_fit(self):
+        page = (DOCS / "bridge-profile.html").read_text()
+        labels = re.findall(r'^\s*\["([^"]+)", \d+, \d+\],$', page, re.M)  # the asynchronous chart's rows
+        self.assertTrue(labels)
+        self.assertLessEqual(max(map(len, labels)), 32, labels)  # longer ones run off the left edge at 400 px
+
     def test_timeline_data_is_consistent(self):
         G = embedded("bridge-profile.html", "G")
         rows = [r for r in G["rows"] if "t" in r]

@@ -22,13 +22,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
+          fetch-depth: 2  # the merge commit and its parents: HEAD^1 is the base the PR was merged onto
 
       - id: pick
         env:
-          BASE: ${{ github.event.pull_request.base.sha }}
+          EVENT: ${{ github.event_name }}
         run: |
-          projects=$(python3 tools/lean_projects.py ${BASE:+--base "$BASE"})  # a failure stops the step (bash -e)
+          if [ "$EVENT" = pull_request ]; then base=(--base HEAD^1); else base=(); fi
+          projects=$(python3 tools/lean_projects.py "${base[@]}")  # a failure stops the step (bash -e)
           echo "projects=$projects" >> "$GITHUB_OUTPUT"
 
   build:

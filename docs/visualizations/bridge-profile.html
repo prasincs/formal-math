@@ -146,7 +146,7 @@ td.n, th.n { text-align: right; }
 
   <section aria-labelledby="h-async">
     <h2 id="h-async">Why the profile is synchronous</h2>
-    <p>With Lean's default asynchronous elaboration, proofs run outside the command that states them and spans include waiting. The same file then reports these numbers. Log scale.</p>
+    <p>With Lean's default asynchronous elaboration, proofs run outside the command that states them and spans include waiting. The same file then reports these numbers. Log scale. * From a later pair of runs, back to back, after a fix that stopped 16 commands being counted twice; the VM was slower then, so that sum is larger than the 34.1 s above.</p>
     <div class="panel" style="display:grid;gap:12px">
       <div class="legend"><span><i class="sw" style="background:var(--s1)"></i>synchronous</span><span><i class="sw" style="background:var(--s2)"></i>asynchronous (default)</span></div>
       <div class="scroll"><svg id="async" role="img" aria-label="Synchronous and asynchronous measurements compared"></svg></div>
@@ -335,7 +335,7 @@ document.getElementById("uAll").onclick = () => { gFold.clear(); drawSrc(); };
 // 5. async vs sync
 function drawAsync() {
   const items = [
-    ["sum of command spans (a later pair of runs)", 43546, 16768],
+    ["sum of command spans *", 43546, 16768],
     ["MS.conj, its command span", 9102, 49],
     ["MS.Slp (inductive), kernel span", 31, 11038]
   ];

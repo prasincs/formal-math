@@ -268,7 +268,7 @@ The large errors were in where the time landed.
 
 **A correction.** An earlier version of `lean_profile.py` listed 16 commands of this file twice. Lean reports each of them
 twice with the same time, once as `Exp.add` without kernel time and once as `MS.Exp.add` with it. The rows are now merged
-by position.
+by position (line and column), so two commands on one line stay apart.
 - The table above has been corrected from the original run's saved rows: it previously said 83 commands summing to
   35.8 s.
 - The sums of `[Elab.command]` spans are from a later pair of runs with the fixed tool, back to back

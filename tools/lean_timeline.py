@@ -162,33 +162,38 @@ def timeline(nodes, root, lines, first):
 
 
 def unmatched(nodes, root, line_of, top=5):
-    """The largest spans of the proof that contain no matched line: e.g. a `calc` step's relation or a term elaborated
-    outside any tactic. Each is a maximal such subtree, with the nearest matched line above it (if any)."""
+    """The largest spans of the proof body (`Elab.definition.value`) that contain no matched line: e.g. a `calc` step's
+    relation, or a term-mode proof. Each is a maximal such subtree, named by the deepest `Elab.*` span below it that still
+    holds at least half of its time, with the nearest matched line above it. The statement, the kernel's check and the
+    post-processing after the body are reported separately (`header`, `after`), not here. Iterative: trees are deep."""
     T, Z = nodes, nodes[root]["t0"]
+    body = [k for k in T[root]["kids"] if T[k]["name"].startswith("Elab.definition.value")]
+    order, stack = [], list(body)
+    while stack:  # preorder of the body
+        i = stack.pop()
+        order.append(i)
+        stack.extend(T[i]["kids"])
     has = {}
-
-    def contains(i):
-        if i not in has:
-            has[i] = i in line_of or any([contains(k) for k in T[i]["kids"]])
-        return has[i]
-    out, todo = [], [k for k in T[root]["kids"] if not T[k]["name"].startswith("Elab.definition.header")]
+    for i in reversed(order):  # children before parents
+        has[i] = i in line_of or any(has[k] for k in T[i]["kids"])
+    dur = lambda n: T[n]["t1"] - T[n]["t0"]
+    label = lambda n: " ".join(T[n]["name"].split("\n")[0].split())[:110]
+    out, todo = [], [(k, None) for k in body]  # (node, nearest matched line above it)
     while todo:
-        i = todo.pop()
-        if contains(i):
-            todo += T[i]["kids"]
+        i, near = todo.pop()
+        if has[i]:
+            near = line_of.get(i, near)
+            todo += [(k, near) for k in T[i]["kids"]]
             continue
-        p = T[i]["parent"]
-        while p is not None and p not in line_of:
-            p = T[p]["parent"]
-        top_i, d = i, T[i]["t1"] - T[i]["t0"]
-        while T[i]["kids"]:  # down to the child holding at least half the time: the term that took it
-            k = max(T[i]["kids"], key=lambda k: T[k]["t1"] - T[k]["t0"])
-            if T[k]["t1"] - T[k]["t0"] < 0.5 * (T[i]["t1"] - T[i]["t0"]):
+        n = i
+        while True:  # down to the term that took the time
+            kids = [k for k in T[n]["kids"] if T[k]["name"].startswith("Elab.")]
+            k = max(kids, key=dur, default=None)
+            if k is None or dur(k) < 0.5 * dur(i):
                 break
-            i = k
-        label = lambda n: " ".join(T[n]["name"].split("\n")[0].split())[:110]
-        out.append({"span": label(i), "within": label(top_i) if i != top_i else None, "ms": round(d, 1),
-                    "t": [round(T[top_i]["t0"] - Z, 1), round(T[top_i]["t1"] - Z, 1)], "under_line": line_of.get(p)})
+            n = k
+        out.append({"span": label(n), "within": label(i) if n != i else None, "ms": round(dur(i), 1),
+                    "t": [round(T[i]["t0"] - Z, 1), round(T[i]["t1"] - Z, 1)], "under_line": near})
     return sorted(out, key=lambda x: -x["ms"])[:top]
 
 
@@ -260,6 +265,8 @@ def run(project, file, decl, threshold, opts=()):
 
 def main():
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    for stream in (sys.stdout, sys.stderr):  # Lean names and sources are UTF-8, whatever the locale
+        stream.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("project", type=pathlib.Path)
     ap.add_argument("file", type=pathlib.Path)
@@ -285,7 +292,7 @@ def main():
         for u in d["unmatched"]:
             print(f"{u['t'][0]:10.1f} {u['ms']:9.1f} {'':10} {u['under_line'] or '':>6}  {u['span']}" + (f"  (in {u['within'][:50]})" if u["within"] else ""))
     if a.out:
-        a.out.write_text(json.dumps(d, ensure_ascii=False, separators=(",", ":")))
+        a.out.write_text(json.dumps(d, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
 
 
 if __name__ == "__main__":
