@@ -24,7 +24,8 @@ Module names carry the project's prefix, so that a project can depend on another
 
 # When a file is slow
 
-[profiling.md](profiling.md): per-declaration times with `tools/lean_profile.py`, native profiles with `tools/lean_perf.py`, and
+[profiling.md](profiling.md): per-declaration times with `tools/lean_profile.py`, a proof's lines on a timeline with
+`tools/lean_timeline.py`, native profiles with `tools/lean_perf.py`, and
 native evaluation of kernel-oriented definitions with `tools/lean_twin.py`.
 
 # A dependency that takes long to build

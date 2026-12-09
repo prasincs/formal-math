@@ -27,4 +27,6 @@ nanoda `0da9f98f`, binary sha256 `d6b700d5…4811`, built from source earlier. A
 * The first split broke `val_gate` (above); found by the build.
 * The search for earlier work came after the proof.
 
-**What was not done.** No Comparator run; no check on a second machine; no human review of the definitions.
+**Later (3 December 2026).** `lake comparator --paranoid` passed, with seven checkers accepting the export. A control with one changed statement was rejected. The setup (bubblewrap, and the toolchain's `bin` on `PATH` for `nanoda_bin`) is in `verify/comparator.md`.
+
+**What was not done.** No check on a second machine; no human review of the definitions.

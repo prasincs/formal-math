@@ -22,4 +22,6 @@ Everything ran in containers without network.
 * The scan of the sources is a pattern search, not a line-by-line reading.
 * The search for prior work should have come first.
 
-**What was not done.** No reading of the 73,000 lines of vp-vnp; no Comparator run; no check on a second machine; no human review.
+**Later (3 December 2026).** The comparator was run on `comparator.json` and passed. A control with one changed statement was rejected. Its versions and its deviations from the comparator's README (run as root, Landlock ABI v7, no `systemd-run`) are in `verify/comparator.md`.
+
+**What was not done.** No reading of the 73,000 lines of vp-vnp; no check on a second machine; no human review.

@@ -1,11 +1,12 @@
 # Profiling a Lean file
 
-Three tools in `tools/`, all run against one project folder so that its `lean-toolchain`, `LEAN_PATH` and the `leanOptions` of
+Four tools in `tools/`, all run against one project folder so that its `lean-toolchain`, `LEAN_PATH` and the `leanOptions` of
 `lakefile.toml` apply. Build the imports first (`lake build`). Smoke tests: `python3 -m unittest discover -s tools/tests -v`.
 
 | Tool | Question | Source of the numbers |
 |---|---|---|
 | `lean_profile.py PROJECT FILE [THRESHOLD_MS]` | which declarations are slow, and is it elaboration or the kernel | Lean's own profiler and trace spans |
+| `lean_timeline.py PROJECT FILE DECL` | within one proof: when each line ran, what it expanded into, which instance searches it made | Lean's trace spans with their timestamps (`trace.profiler.output`) |
 | `lean_perf.py PROJECT FILE` | where inside the Lean binary the time goes (C++ kernel, runtime) | `perf record -e cpu-clock:u --call-graph dwarf` |
 | `lean_twin.py FILE OUT_DIR --eval EXPR` | what kernel-oriented definitions compute, at native speed | a compiled copy of the definitions |
 
@@ -42,6 +43,37 @@ are not reported, so the kernel column undercounts what the *type checking* tota
    message, and the `... in` wrapper is another whose time contains it. The tool skips the wrapper.
 5. **The interpreter has a recursion limit.** `#eval` of continuation-passing code aborts with "deep recursion was detected at
    'interpreter'", even with a large `--tstack`; see `lean_twin.py` below.
+
+## `lean_timeline.py`: one proof, line by line
+
+`lean_profile.py` says which declaration is slow. `lean_timeline.py` says which line of it is slow, when that line ran, and
+what it did. It runs the file once, synchronously, with `-Dtrace.profiler.output` (and `.pp=true`, so each span carries its
+text). It rebuilds the span tree from the timestamps and matches each tactic span to the source line it came from. Run on
+`orbit-closure` (`python3 tools/lean_timeline.py orbit-closure Bridge.lean MS.conj --top 6`):
+
+```
+MS.conj (Bridge.lean:358–493): 11967.5 ms; 104 of 136 lines matched a span
+  start ms    own ms  search ms   line  source
+    5733.8    2591.6     2574.7    437  let μ : N →ₐ[E] L := IsAlgClosed.lift
+    3758.2     956.5      838.6    432  have finG : Finite G := Finite.of_equiv _ (galRestrict R E N C).toEquiv
+    4714.7     913.0      719.3    433  have inv : Algebra.IsInvariant R C G := Algebra.isInvariant_of_isGalois' R E N C
+    2420.8     716.8      389.5    409  let iC : B →+* C :=
+    8598.2     554.5      477.9    442  rw [← IsScalarTower.algebraMap_apply R C N, IsScalarTower.algebraMap_apply R E N, AlgHom.c
+    1014.8     492.8      443.3    392  have st2 : IsScalarTower R N Ω := IsScalarTower.of_algebraMap_eq fun r => by
+```
+
+- **Own time** is a line's span minus the spans of the lines nested under it, so the column adds up without double counting.
+- **Search** is the instance-search time within that own time.
+- **`--out FILE`** writes every line's span, its instance-search intervals, the steps Lean expanded it into (`have` →
+  `focus`, `refine`, `case`) and its slowest search goals.
+- [visualizations/bridge-profile.html](visualizations/bridge-profile.html) draws that output as a timeline.
+
+Limits:
+- Lines are matched by text, so a line with several tactics (`rw [h]; rfl`) is placed by its first one.
+- A line that ran under the threshold has no span.
+- Formatting the span texts makes Lean's exit several times slower than the elaboration itself: about 4 minutes for
+  `Bridge.lean`.
+- The time varies between runs: `MS.conj` took 9.1 s in the profile above and 12.0 s here.
 
 ## `lean_perf.py`: inside the binary
 
@@ -151,8 +183,9 @@ Reading:
 - **Typeclass inference** takes 20.5 s, more than half. The file works in towers of rings, fields and algebras (`IsScalarTower`,
   `IsIntegral`, Galois groups), where instance search is expensive.
 - **Three theorems** (`conj`, `arc`, `descend`) take 49% of the commands' time.
-- **`MS.conj`.** Its 9.1 s has no single hot spot. Raising the threshold to 200 ms shows it spread over many `have` and `let`
-  steps of 0.4–0.6 s each, such as `have finG : Finite G := ...` and `have st2 : IsScalarTower R N Ω := ...`.
+- **`MS.conj`.** One line, `let μ : N →ₐ[E] L := IsAlgClosed.lift`, takes a fifth of its time. Two instance searches for
+  `Module.IsTorsionFree` make up nearly all of that line. The rest is spread over `have` and `let` steps of 0.3–1 s each, such
+  as `have finG : Finite G := ...` and `have st2 : IsScalarTower R N Ω := ...`. See `lean_timeline.py` below.
 - **Where to look first:** instance arguments supplied by hand, or `letI`/`haveI` hoisted out of repeated goals.
 
 The same file with `--async` (the default elaboration mode) gives a different and wrong table:

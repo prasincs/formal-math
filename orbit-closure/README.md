@@ -50,7 +50,7 @@ With [elan](https://github.com/leanprover/elan), in this folder:
 
 (We built offline with the same pins; this online route has not been run by us.) The build fetches vp-vnp at commit `11b6c7e3` and Mathlib at `0df444a3`, and prints the axioms of the theorems: `propext, Classical.choice, Quot.sound`.
 Checked here on 2026-11-25: a clean offline build (9,037 jobs), and the independent kernel [nanoda](https://github.com/ammkrn/nanoda_lib) (80,114 declarations, no error; fifteen
-tampered copies all rejected, each for a type error). See `verify/`. The comparator configuration has not been run.
+tampered copies all rejected, each for a type error). See `verify/`. On 2026-12-03 the comparator ([leanprover/comparator](https://github.com/leanprover/comparator), with nanoda) passed on `comparator.json`, and a control with one changed statement was rejected; see `verify/comparator.md`, which also lists how the run deviates from the comparator's README.
 
 ## The conjecture, and which part of it this is
 

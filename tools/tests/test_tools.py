@@ -19,6 +19,7 @@ FIXTURES = pathlib.Path(__file__).resolve().parent / "fixtures"
 sys.path.insert(0, str(TOOLS))
 import lean_profile  # noqa: E402
 import lean_perf  # noqa: E402
+import lean_timeline  # noqa: E402
 import lean_twin  # noqa: E402
 
 
@@ -43,6 +44,8 @@ class Profile(Fixture):
         first = r.stdout.splitlines()[1].split()
         ms, kernel, line, decl = float(first[0]), float(first[1]), int(first[2]), first[3]
         self.assertEqual((decl, line), ("collatz_small", 7))  # a command starts at its docstring
+        rows = {r["decl"]: r for r in __import__("json").loads((self.dir / "out.json").read_text())["rows"]}
+        self.assertEqual((rows["collatz_small"]["line"], rows["collatz_small"]["end_line"]), (7, 8))
         self.assertGreater(kernel, 0.8 * ms)  # decide +kernel: nearly all of it is the kernel
         self.assertIn("by_simp", r.stdout)
         decls = [line.split()[3] for line in r.stdout.splitlines()[1:] if re.match(r"\s+\d+\.\d+\s+\d+\.\d+\s+\d+\s", line)]
@@ -72,7 +75,7 @@ class Profile(Fixture):
         data = ("[Elab.command] [1.000000] ✅️ theorem t : True := x\n  [Kernel] [0.500000] ✅️ typechecking declarations [t._proof_1]\n"
                 "    [Kernel] [0.400000] ✅️ typechecking declarations [t._proof_1_k]\n  [Kernel] [0.100000] ✅️ typechecking declarations [t]")
         row = lean_profile.parse_command({"data": data, "pos": {"line": 3}})
-        self.assertEqual(row, {"ms": 1000.0, "kernel_ms": 600.0, "line": 3, "decl": "t"})
+        self.assertEqual(row, {"ms": 1000.0, "kernel_ms": 600.0, "line": 3, "end_line": 3, "decl": "t"})
 
 
 class Twin(Fixture):
@@ -115,6 +118,51 @@ class Twin(Fixture):
         with self.assertRaises(SystemExit) as e:
             lean_twin.make_twin("import Mathlib\ndef x := 1\n")
         self.assertIn("Mathlib", str(e.exception))
+
+
+class Timeline(Fixture):
+    def test_nested_lines_sit_inside_their_block(self):
+        out = self.dir / "t.json"
+        r = tool("lean_timeline.py", self.dir, "Nested.lean", "nested", "--threshold", 0, "--out", out, cwd=self.dir)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        d = __import__("json").loads(out.read_text())
+        self.assertEqual((d["decl"], d["line"], d["end_line"]), ("nested", 1, 7))  # from the docstring to the last tactic
+        rows = {x["n"]: x for x in d["rows"]}
+        self.assertEqual([n for n in rows if "t" in rows[n]], [3, 4, 5, 6, 7])
+        self.assertEqual((rows[4]["parent_line"], rows[6]["parent_line"], rows[3]["parent_line"]), (3, 5, None))
+        for child, parent in ((4, 3), (6, 5)):
+            (a, b), (x, y) = rows[child]["t"], rows[parent]["t"]
+            self.assertTrue(x <= a < b <= y, (rows[child]["t"], rows[parent]["t"]))
+            self.assertEqual(rows[parent]["kids"], [rows[child]["t"]])
+            self.assertAlmostEqual(lean_timeline.own(rows[parent])[0], (y - x) - (b - a), places=6)
+        starts = [rows[n]["t"][0] for n in (3, 4, 5, 6, 7)]
+        self.assertEqual(starts, sorted(starts))  # synchronous: lines run in source order
+        self.assertIn("case", [e["k"] for e in rows[3]["exp"]])  # `have … := by` expands to `refine` and `case`
+        self.assertTrue(d["header"][1] <= d["value"][0] and d["after"] == [d["value"][1], d["total"]])
+        self.assertIn("5 of 7 lines matched a span", r.stdout)
+
+    def test_unknown_declaration_fails(self):
+        r = tool("lean_timeline.py", self.dir, "Nested.lean", "missing", cwd=self.dir)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no declarations of missing", r.stderr)
+
+
+class TimelineMatching(unittest.TestCase):
+    def test_line_keys(self):
+        same = lean_timeline.same
+        self.assertTrue(same("have h : b = a :=\n  by\n  rw [h]", "  have h : b = a := by"))
+        self.assertTrue(same("rw [map_zero]", "  | zero => rw [map_zero]; exact N.zero_mem"))
+        self.assertTrue(same("rw [h]", "    rw [h]; rfl"))
+        self.assertTrue(same("show b = a", "  · show b = a"))
+        self.assertFalse(same("rw [h]", "rw [h']"))
+        self.assertFalse(same("(", "  (by"))
+
+    def test_declaration_lines(self):
+        src = "namespace N\n\n/-- doc\n  more -/\n@[simp]\ntheorem foo : True := by\n  trivial\n\n  -- end\ntheorem bar : True := trivial\nend N\n"
+        self.assertEqual(lean_timeline.decl_lines(src, "N.foo"), (3, 9))
+        self.assertEqual(lean_timeline.decl_lines(src, "bar"), (10, 10))
+        with self.assertRaises(SystemExit):
+            lean_timeline.decl_lines(src, "baz")
 
 
 class PerfReport(unittest.TestCase):
