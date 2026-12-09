@@ -32,3 +32,30 @@ native evaluation of kernel-oriented definitions with `tools/lean_twin.py`.
 
 [dep-cache.md](dep-cache.md): `tools/dep_cache.py` restores its build outputs from a hash-pinned archive. For development only:
 item 2 of "Before a project is listed" is still a build from source.
+
+# CI: build failures shown on the line
+
+`.github/workflows/lean.yml` builds each project a pull request touches (all of them on `main`) and runs the build through
+`tools/lean_annotate.py`:
+
+    python3 tools/lean_annotate.py --project <project> --sorry-error -- lake build
+
+- **Inline annotations.** Each Lean error and warning becomes an annotation on its line in the pull request, with the whole
+  message: goals and the expected and found types.
+- **`--sorry-error`.** A `sorry` in a default target fails the build. The challenge files, which hold the statements with
+  `sorry`, are not default targets.
+- **Job summary.** Lists every diagnostic. GitHub itself shows at most 10 error and 10 warning annotations per step; the
+  tool annotates errors first.
+
+**Compared with public options.**
+- `leanprover/lean-action` runs `lake build` and, on failure, emits one `::error::` with no file or line.
+- `liskin/gh-problem-matcher-wrap` registers regex problem matchers but has none for Lean.
+- A regex matcher cannot collect Lean's multi-line messages: its patterns must match consecutive lines of a fixed shape.
+
+`lean_annotate.py` parses Lake's output instead. A diagnostic is `error: <file>:<line>:<col>: ...` followed by every line up to
+the next line Lake writes.
+
+**Security.** The raw log is printed with workflow commands disabled, between `::stop-commands::<random token>` and
+`::<token>::`. Otherwise a file in the build could print a line starting with `::` (with `#eval`, or in a message that spans
+lines), and the runner would execute it as a workflow command. Messages and file names in the annotations are escaped as the
+workflow-command format requires.
