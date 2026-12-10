@@ -1,7 +1,40 @@
 # Differential testing against a Lean specification
 
-`tools/lean_diff.py` checks an external implementation (a fast checker in C++, Rust, anything with stdin and stdout)
-against a decidable Lean proposition, case by case. The fast engines do the volume; the kernel judges.
+## The problem
+
+Many formal results end in a finite computation: a definition `Valid : Input → Prop`, a `Decidable` instance, and a
+large set of inputs, each proved with `by decide +kernel`. The kernel's answer is the one that counts, but it is the
+slowest way to run the definition. So the inputs are usually found, filtered or re-checked by a separate program
+written for speed: a search in C++, a checker in Rust, a script.
+
+That program is a second implementation of `Valid`, and nothing proves it matches the first. The differences are easy
+to make and hard to see:
+
+- **Arithmetic.** In Lean, `3 - 5 = 0` on `Nat`. The same expression in C++ is negative or wraps to a huge number.
+- **Collections.** A `Finset` literal drops duplicates, and `∑ o ∈ P` adds each element once. A list or vector keeps
+  both copies.
+- **Boundaries.** `Finset.Icc 1 r` includes `r`; `List.range n` stops at `n - 1`; `head?` of an empty list is `none`,
+  so a `∀ x ∈ l.head?` holds vacuously.
+- **Which definition.** The program follows the paper, or an older version of the Lean file, not the definition the
+  proof now uses.
+
+A mismatch shows up in one of two ways:
+- The program accepts an input that Lean rejects. You learn this when `decide +kernel` fails, often hours into a build.
+- The program rejects an input that Lean would accept. You never learn it: a search silently skips a valid result.
+
+Lean's own evaluator (`#eval`) is faster than the kernel, but it is not the kernel either. `@[implemented_by]` and
+`@[extern]` replace a definition with other code when compiled, and nothing checks that the two agree.
+
+Testing only on inputs that should pass shows little, because a checker that says `true` to everything passes too.
+The useful inputs are those that should fail.
+
+## The approach
+
+Run every case through all three. The two fast ones do the volume; the kernel settles the cases they disagree on, plus
+a random sample of the cases they agree on.
+
+`tools/lean_diff.py` takes the external program (anything that reads stdin and writes stdout) and a decidable Lean
+proposition for each case.
 
 ```
 python3 tools/lean_diff.py PROJECT cases.jsonl --header Header.lean --kernel-sample 20 --json report.json -- ./my-checker
