@@ -36,7 +36,7 @@ START = re.compile(r"^(?:@\[|/--|private\b|protected\b|noncomputable\b|partial\b
                    r"example\b|abbrev\b|instance\b|structure\b|class\b|inductive\b|namespace\b|section\b|end\b|open\b|variable\b|"
                    r"universe\b|set_option\b|attribute\b|#\w|mutual\b|import\b|macro\b|syntax\b|notation\b|infix|prefix\b|postfix\b|"
                    r"deriving\b|opaque\b|axiom\b|elab\b|macro_rules\b|initialization\b)")
-MODS = re.compile(r"^(?:(?:/--.*?-/)|(?:@\[[^\]]*\])|private|protected|partial|unsafe|nonrec|public|\s)+", re.S)
+MODS = re.compile(r"^(?:(?:/--(?:(?!-/).)*-/)|(?:@\[[^\]]*\])|private|protected|partial|unsafe|nonrec|public|\s)+", re.S)
 DROP = re.compile(r"^(?:theorem|lemma|example|attribute|#\w+)\b")
 REC = re.compile(r"(@?)(?<![\w.'])((?:[A-Za-z_][\w']*\.)*[A-Za-z_][\w']*)\.rec\b")
 BUILTIN = {"Bool", "List", "Nat"}

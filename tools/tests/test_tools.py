@@ -137,6 +137,13 @@ class Twin(Fixture):
         self.assertIn("List.twinCases d (fun x _ => x) l", twin)
         self.assertIn("List.twinRec 0 (fun x _ r => x + r) l", twin)  # the result is used: still a recursion
 
+    def test_a_definition_after_a_module_comment_is_its_own_block(self):
+        # a docstring match must stop at its first -/, or a theorem followed by a /-! ... -/ comment swallows the next def
+        src = "/-- doc -/\ntheorem t : True := by\n  trivial\n\n/-! ## section -/\n\n/-- check -/\ndef f : Nat := 1\n"
+        heads = [lean_twin.head(b).split()[0] for b in lean_twin.blocks(src)]
+        self.assertEqual(heads, ["theorem", "def"])
+        self.assertIn("def f : Nat := 1", lean_twin.make_twin(src))
+
     def test_lazy_cases_rewrite(self):
         self.assertEqual(lean_twin.lazy_cases("Nat.twinRec (f (g 0)) (fun m _ => h m) n"), "Nat.twinCases (f (g 0)) (fun m => h m) n")
         self.assertEqual(lean_twin.lazy_cases("Nat.twinRec z (fun m acc => acc + m) n"), "Nat.twinRec z (fun m acc => acc + m) n")
