@@ -76,11 +76,34 @@ certificates) in a module, `lake build` it, and import it.
 `--json` writes the counts, each disagreement with its kernel verdict and which side was right, the sample, and the time
 spent in each engine.
 
+## Shrinking a disagreement
+
+A disagreement on a large input says something is wrong, not what. `--shrink CMD` makes it small first:
+
+```
+python3 tools/lean_diff.py PROJECT cases.jsonl --shrink "python3 shrink.py" -- ./my-checker
+```
+
+The shrinker reads one case as JSON on stdin and writes smaller candidates, best first, one JSON object
+`{"prop": ..., "input": ...}` per line. It knows the domain: drop a branch, shorten a list, halve a number. Write
+`input` and `prop` together, so the two still describe the same case.
+
+The loop is generic:
+1. Ask the shrinker for candidates.
+2. Run the implementation and the evaluator on all of them. That is one Lean run per round.
+3. Keep the first candidate on which they still disagree, and go back to step 1.
+
+It stops when no candidate disagrees, or after `--shrink-rounds` steps (default 100). Candidates that do not elaborate,
+that the implementation does not answer, or that the shrinker writes malformed are skipped. A failing shrinker leaves
+the original case. The kernel judges both the original and the smallest case. The report gives the smallest case,
+how many steps it took, and why shrinking stopped, if it stopped early.
+
 ## Making cases
 
 The tool takes cases; it does not invent them. Agreement on valid inputs alone says little, so include inputs that should
 fail: change one number in a known-good input, drop an element, swap two. A mutant that stays `true` is a field the
 specification does not constrain, which is worth a look either way.
 
-Tests: `tools/tests/test_lean_diff.py` runs the real evaluator and kernel with a fake implementation, including an
-evaluator made to lie with `@[implemented_by]`, which only the kernel catches.
+Tests: `tools/tests/test_lean_diff.py` runs the real evaluator and kernel with a fake implementation and a fake
+shrinker. The cases include an evaluator made to lie with `@[implemented_by]`, which only the kernel catches, and a
+shrinker that writes broken candidates or fails.

@@ -30,13 +30,32 @@ for line in sys.stdin:
     op, *xs = inp.split()
     xs = list(map(int, xs))
     v = sum(range(xs[0])) == xs[1] if op == "sum" else (xs[0] % 2 == 0 or mode == "lie")
-    if mode == "flip:" + name:
+    if mode == "flip:" + name or (mode == "ge5" and op == "sum" and xs[0] >= 5):
         v = not v
     if mode == "drop:" + name:
         continue
     print(name, "true" if v else "false")
 if mode == "junk":
     print("hello")
+'''
+
+SHRINK = r'''import json, os, sys
+mode = os.environ.get("FAKE_SHRINK", "ok")
+if mode == "fail":
+    sys.exit(4)
+c = json.loads(sys.stdin.read())
+op, *xs = c["input"].split()
+if op != "sum":
+    sys.exit(0)
+if mode == "junk":
+    print("not json")
+    print(json.dumps({"prop": "True"}))
+for n in sorted({xs and int(xs[0]) // 2, int(xs[0]) - 1}):
+    if n >= 0:
+        if mode == "broken":
+            print(json.dumps({"prop": "(List.range " + str(n) + ").foldl", "input": "sum %d 0" % n}))
+        m = sum(range(n))
+        print(json.dumps({"prop": "(List.range %d).foldl (· + ·) 0 = %d" % (n, m), "input": "sum %d %d" % (n, m)}))
 '''
 
 SUMS = [("s1", 10, 45), ("s2", 10, 44), ("s3", 100, 4950), ("s4", 7, 0)]
@@ -61,15 +80,16 @@ class LeanDiff(unittest.TestCase):
             shutil.copy(FIXTURES / f, self.dir)
         (self.dir / "Header.lean").write_text(HEADER)
         (self.dir / "fake.py").write_text(FAKE)
+        (self.dir / "shrink.py").write_text(SHRINK)
 
-    def run_diff(self, cases, mode="ok", *opts):
+    def run_diff(self, cases, mode="ok", *opts, shrink_mode="ok"):
         (self.dir / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
         out = self.dir / "report.json"
         out.unlink(missing_ok=True)
         p = subprocess.run([sys.executable, str(TOOL), str(self.dir), str(self.dir / "cases.jsonl"),
                             "--header", str(self.dir / "Header.lean"), "--json", str(out), *opts,
                             "--", sys.executable, str(self.dir / "fake.py")],
-                           env=os.environ | {"FAKE_MODE": mode}, capture_output=True, text=True)
+                           env=os.environ | {"FAKE_MODE": mode, "FAKE_SHRINK": shrink_mode}, capture_output=True, text=True)
         return p, (json.loads(out.read_text()) if out.exists() else None)
 
     def sums(self):
@@ -100,6 +120,46 @@ class LeanDiff(unittest.TestCase):
         self.assertEqual(r["disagreements"], [])
         self.assertEqual({s["name"]: s["kernel"] for s in r["sampled"]}["e3"], "rejected")
         self.assertIn("KERNEL rejected e3", p.stdout)
+
+    def shrink_opts(self, *more):
+        return ("--kernel-sample", "0", "--shrink", f"{sys.executable} {self.dir / 'shrink.py'}", *more)
+
+    def test_a_disagreement_shrinks_to_the_smallest_failing_input(self):
+        # wrong for every sum with n >= 5; from n = 40 the halving and decrementing shrinker must stop at n = 5
+        p, r = self.run_diff([sum_case("big", 40, 780)], "ge5", *self.shrink_opts())
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        row, = r["disagreements"]
+        self.assertEqual((row["name"], row["kernel"], row["right"]), ("big", "accepted", "evaluator"))
+        self.assertEqual(row["shrunk"], dict(prop="(List.range 5).foldl (· + ·) 0 = 10", input="sum 5 10",
+                                             impl=False, eval=True, kernel="accepted", right="evaluator"))
+        self.assertEqual(row["shrink_steps"], 3)  # 40 -> 20 -> 10 -> 5 by halving; then neither 2 nor 4 fails
+        self.assertNotIn("shrink_note", row)
+        self.assertIn("shrunk in 3 step(s) to input 'sum 5 10'", p.stdout)
+
+    def test_shrinking_skips_candidates_that_do_not_elaborate_or_parse(self):
+        for mode in ("broken", "junk"):
+            with self.subTest(mode=mode):
+                p, r = self.run_diff([sum_case("big", 40, 780)], "ge5", *self.shrink_opts(), shrink_mode=mode)
+                self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+                self.assertEqual(r["disagreements"][0]["shrunk"]["input"], "sum 5 10")
+
+    def test_the_round_limit_and_a_failing_shrinker_are_reported(self):
+        p, r = self.run_diff([sum_case("big", 40, 780)], "ge5", *self.shrink_opts("--shrink-rounds", "1"))
+        row, = r["disagreements"]
+        self.assertEqual((row["shrunk"]["input"], row["shrink_steps"], row["shrink_note"]),
+                         ("sum 20 190", 1, "stopped after --shrink-rounds 1"))
+        p, r = self.run_diff([sum_case("big", 40, 780)], "ge5", *self.shrink_opts(), shrink_mode="fail")
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        row, = r["disagreements"]
+        self.assertEqual((row["shrink_steps"], row["kernel"]), (0, "accepted"))
+        self.assertNotIn("shrunk", row)
+        self.assertIn("shrinker exited 4", row["shrink_note"])
+
+    def test_a_case_the_shrinker_cannot_reduce_keeps_its_kernel_verdict(self):
+        p, r = self.run_diff(self.sums() + [EVEN3], "ok", *self.shrink_opts())
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        row, = r["disagreements"]
+        self.assertEqual((row["name"], row["right"], row["shrink_steps"]), ("e3", "implementation", 0))
 
     def test_protocol_errors_from_the_implementation(self):
         for mode, msg in [("drop:s3", "did not answer"), ("junk", "unexpected line"), ("fail", "exited 3")]:
