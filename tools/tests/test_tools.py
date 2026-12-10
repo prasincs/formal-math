@@ -123,6 +123,25 @@ class Twin(Fixture):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual([line.split(" = ")[1] for line in r.stdout.splitlines()], [str(n), str(n)])
 
+    def test_an_ignored_recursive_result_is_not_computed(self):
+        # st (2^40) f calls f once in the kernel; computing the ignored results would call it 2^40 times
+        evals = {"st (2^40) (fun k => k == 2^40)": "true", "st 0 (fun k => k == 0)": "true", "headOr 7 [3, 1, 2]": "3",
+                 "headOr 7 []": "7", "total [3, 1, 2]": "6"}
+        out = self.dir / "twin"
+        r = tool("lean_twin.py", "IgnoredRec.lean", out, *[x for e in evals for x in ("--eval", e)], "--check", cwd=self.dir)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertEqual(dict(line.split(" = ") for line in r.stdout.splitlines()), evals)
+        self.assertIn("kernel agrees on all 5 values", r.stderr)
+        twin = (out / "Twin.lean").read_text()
+        self.assertIn("Nat.twinCases (f 0) (fun m => f (m + 1)) n", twin)
+        self.assertIn("List.twinCases d (fun x _ => x) l", twin)
+        self.assertIn("List.twinRec 0 (fun x _ r => x + r) l", twin)  # the result is used: still a recursion
+
+    def test_lazy_cases_rewrite(self):
+        self.assertEqual(lean_twin.lazy_cases("Nat.twinRec (f (g 0)) (fun m _ => h m) n"), "Nat.twinCases (f (g 0)) (fun m => h m) n")
+        self.assertEqual(lean_twin.lazy_cases("Nat.twinRec z (fun m acc => acc + m) n"), "Nat.twinRec z (fun m acc => acc + m) n")
+        self.assertEqual(lean_twin.lazy_cases("My.Nat.twinRec z (fun m _ => m) n"), "My.Nat.twinRec z (fun m _ => m) n")
+
     def test_motive_is_dropped_with_balanced_parens(self):
         used = set()
         out = lean_twin.rewrite("Foo.Bar.rec (motive := fun (x : (A × B)) => (C x)) (f (g y)) t", used)

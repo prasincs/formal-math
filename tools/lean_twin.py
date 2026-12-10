@@ -13,8 +13,11 @@ argument order, compiles with `lean -c` and `leanc`, and prints `EXPR = VALUE` f
   Nat.twinRec zero succ n  a loop, no stack growth in n
   X.twinRec mk t           X.casesOn t mk, for a structure X (non-recursive, one constructor)
 
-The helpers have a non-dependent motive. A dependent one fails to elaborate in the twin, loudly. The recursive argument of
-`List.twinRec` / `Nat.twinRec` is computed eagerly where the kernel is lazy: same values, possibly more work. Only imports from
+  Nat.twinCases / List.twinCases  when the step ignores the recursive result (`fun m _ => ...`): a case split,
+                           @[macro_inline], so the step runs once, as in the kernel (`st n f := Nat.rec (f 0) (fun m _ => f (m+1)) n`)
+
+The helpers have a non-dependent motive. A dependent one fails to elaborate in the twin, loudly. Where the step does use the
+recursive result, `List.twinRec` / `Nat.twinRec` compute it eagerly where the kernel is lazy: same values, possibly more work. Only imports from
 `Init`, `Std` and `Lean` are supported, since the twin is linked against the toolchain's own libraries. The toolchain is the one
 elan selects for FILE's folder.
 
@@ -55,6 +58,16 @@ termination_by n - i
 
 @[inline] def Nat.twinRec {β : Sort twinU} (zero : β) (succ : Nat → β → β) (n : Nat) : β :=
   Nat.twinRecGo succ n 0 zero
+
+@[macro_inline] def Nat.twinCases {β : Sort twinU} (zero : β) (succ : Nat → β) (n : Nat) : β :=
+  match n with
+  | 0 => zero
+  | m + 1 => succ m
+
+@[macro_inline] def List.twinCases {α : Type twinV} {β : Sort twinU} (nil : β) (cons : α → List α → β) (l : List α) : β :=
+  match l with
+  | [] => nil
+  | x :: xs => cons x xs
 """
 
 
@@ -99,6 +112,46 @@ def drop_motive(text, i):
     sys.exit(f"unbalanced (motive := ...) at offset {j}")
 
 
+def arg_end(text, i):
+    """The index after the argument starting at or after i: a balanced (...)/[...]/{...} group, or one token."""
+    while i < len(text) and text[i].isspace():
+        i += 1
+    if i < len(text) and text[i] in "([{":
+        depth = 0
+        for k in range(i, len(text)):
+            depth += 1 if text[k] in "([{" else -1 if text[k] in ")]}" else 0
+            if depth == 0:
+                return k + 1
+        sys.exit(f"unbalanced argument at offset {i}")
+    m = re.match(r"[^\s()\[\]{}]+", text[i:])
+    return i + (m.end() if m else 0)
+
+
+def lazy_cases(text):
+    """`Nat.twinRec z (fun m _ => b) n` → `Nat.twinCases z (fun m => b) n`, and `List.twinRec z (fun x xs _ => b) l` likewise:
+    a step that ignores the recursive result needs only a case split. The kernel then evaluates just the chosen branch;
+    computing the ignored result eagerly would cost n evaluations of the step (or loop for ever on a large n)."""
+    for name, names in (("Nat", 1), ("List", 2)):
+        out, pos, key = [], 0, f"{name}.twinRec"
+        while (i := text.find(key, pos)) >= 0:
+            if i and (text[i - 1].isalnum() or text[i - 1] in "_.'"):
+                out.append(text[pos:i + len(key)])
+                pos = i + len(key)
+                continue
+            k = arg_end(text, i + len(key))
+            while k < len(text) and text[k].isspace():
+                k += 1
+            m = re.match(rf"\(fun\s+((?:[A-Za-z_][\w']*\s+){{{names}}})_\s*=>", text[k:])
+            if m:
+                out += [text[pos:i], f"{name}.twinCases", text[i + len(key):k], f"(fun {m[1]}=>"]
+                pos = k + m.end()
+            else:
+                out.append(text[pos:i + len(key)])
+                pos = i + len(key)
+        text = "".join(out + [text[pos:]])
+    return text
+
+
 def rewrite(block, used):
     out, pos = [], 0
     for m in REC.finditer(block):
@@ -109,7 +162,7 @@ def rewrite(block, used):
         used.add(m[2])
         out += [block[pos:m.start()], f"{m[2]}.twinRec"]
         pos = drop_motive(block, m.end())
-    return "".join(out + [block[pos:]])
+    return lazy_cases("".join(out + [block[pos:]]))
 
 
 def strip_noncomputable(block):

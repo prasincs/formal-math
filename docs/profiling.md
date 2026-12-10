@@ -197,8 +197,13 @@ afford.
 Limits:
 
 - The helpers' motive is non-dependent. A dependent use fails to elaborate in the twin, and the failure is visible.
-- The twin computes the recursive argument of `List.twinRec` and `Nat.twinRec` eagerly. The values are the same as the kernel's,
-  but the work can be greater.
+- When the step of a `Nat.rec` or `List.rec` ignores the recursive result (`fun m _ => ...`), as in
+  `st n f := Nat.rec (f 0) (fun m _ => f (m + 1)) n`, the twin compiles a case split (`Nat.twinCases`) that runs the step
+  once, as the kernel does. An earlier version computed the ignored results, `n` evaluations of the step: on code that binds
+  large numbers this way it did not finish in 10 minutes where the kernel-faithful version takes milliseconds.
+  `tools/tests/fixtures/IgnoredRec.lean` evaluates `st (2^40) f`.
+- Where the step does use the recursive result, `List.twinRec` and `Nat.twinRec` compute it eagerly. The values are the same
+  as the kernel's, but the work can be greater.
 - Only `Init`, `Std` and `Lean` imports can be linked. Definitions in a module that imports Mathlib, or a project module that
   does, cannot be twinned.
 
