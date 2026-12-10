@@ -9,6 +9,13 @@ command's wall time, elaboration and kernel together (for `X in cmd` only `cmd` 
 its kernel time. The imports must be built (`lake build`) first.
 
 `--async` keeps asynchronous elaboration, to show the pitfall: spans then include time spent waiting in the task queue.
+
+Lean's output is read as it arrives, so a module that prints millions of trace lines does not fill memory; lines that are not
+valid JSON (Lean killed mid-line) are counted and skipped. When Lean reports errors, the commands that finished are still
+listed and the run exits 1; `-DElab.async=false` can exceed `maxHeartbeats` where a normal build does not, so the hint is
+`--opt maxHeartbeats=0`. A kernel span longer than the file's whole kernel time is marked `*`: it includes waiting, which
+Lean totals as `blocked (unaccounted)`. With no command above the threshold the totals and `--json` are still written, and
+the exit code is 1.
 """
 import argparse
 import json
@@ -17,6 +24,7 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import tomllib
 
 CATEGORIES = ["type checking", "tactic execution", "simp", "interpretation", "typeclass inference", "elaboration", "import"]
@@ -107,34 +115,103 @@ def parse_command(msg):
             if names := re.search(r"\[([^\]]*)\]\s*$", m[4]):
                 kernel_names += [owner(n.strip()) for n in names[1].split(",")]
         elif m[2] in ("Elab.definition.value", "Elab.definition.header") and m[4]:
-            def_names.append(m[4].split()[0])
+            if "failed to pretty print" not in m[4]:
+                def_names.append(m[4].split()[0])
     kw = KEYWORD.search(msg["data"].split("\n  [", 1)[0])
     name = def_names or ([kw[1]] if kw else []) or kernel_names
     name = name[0] if name else " ".join(head[4].split())[:60]
-    end = (msg.get("endPos") or msg["pos"])["line"]
-    return {"ms": float(head[3]) * 1e3, "kernel_ms": kernel * 1e3, "line": msg["pos"]["line"], "end_line": end, "decl": name}
+    pos = msg.get("pos") or {}
+    end = msg.get("endPos") or pos
+    return {"ms": float(head[3]) * 1e3, "kernel_ms": kernel * 1e3, "line": pos.get("line", 0), "col": pos.get("column", 0),
+            "end_line": end.get("line", 0), "end_col": end.get("column", 0), "decl": name}
+
+
+COMPONENT = re.compile(r"«[^»]*»|[^.]+")
+
+
+def display_name(row):
+    """`_private.Mod.0.Ns.f` → `Ns.f (private)`; a name Lean could not print → the line. Lean writes a private name as
+    `_private`, the module, the number 0, then the declaration; a numeric module component would be escaped (`«2025»`), so
+    the first bare number is that marker."""
+    name = row["decl"]
+    if "failed to pretty print" in name or not name.strip():
+        return f"(line {row['line']})"
+    parts = COMPONENT.findall(name)
+    if parts[:1] == ["_private"]:
+        mark = next((i for i, p in enumerate(parts) if i and p.isdigit()), None)
+        if mark is not None and mark + 1 < len(parts):
+            return ".".join(parts[mark + 1:]) + " (private)"
+    return name
+
+
+def better_name(a, b):
+    """Of two names for one command: not an unprintable term, not the `_private` form, then the fuller one."""
+    return max(a, b, key=lambda n: ("failed to pretty print" not in n, not n.startswith("_private."), n.count("."), len(n)))
+
+
+def merge_twins(rows):
+    """One row per command position. Lean can report a command twice with the same time (in `orbit-closure/Bridge.lean`, 16
+    commands: once as `Exp.add` without kernel time, once as `MS.Exp.add` with it; elsewhere a declaration and its private
+    twin, or a command and the `run_cmd` it expands to). Keep the longer time, the larger kernel time and the fuller name."""
+    best = {}
+    for r in rows:
+        k = (r["line"], r.get("col", 0), r["end_line"], r.get("end_col", 0))  # two commands on one line stay apart
+        if k not in best:
+            best[k] = dict(r)
+            continue
+        b = best[k]
+        b["decl"] = better_name(b["decl"], r["decl"])
+        b["ms"], b["kernel_ms"] = max(b["ms"], r["ms"]), max(b["kernel_ms"], r["kernel_ms"])
+    return list(best.values())
 
 
 def run(project, file, threshold, asynch, opts=()):
+    """Lean's output is read as it arrives, one message at a time, so memory stays bounded however much it prints. Returns
+    (rows, totals, errors, exit code, unparsable lines); a failure does not discard the commands that finished."""
     cmd = ["lake", "env", "lean", "--json", "-Dprofiler=true", f"-DElab.async={str(asynch).lower()}", "-Dtrace.profiler=true",
            f"-Dtrace.profiler.threshold={threshold}", *opts, str(file)]
-    r = subprocess.run(cmd, cwd=project, text=True, capture_output=True)
-    rows, errors = [], []
-    for line in r.stdout.splitlines():
-        if not line.startswith("{"):
-            continue
-        msg = json.loads(line)
-        if msg.get("severity") == "error":
-            errors.append(f"{msg['fileName']}:{msg['pos']['line']}: {msg['data'][:300]}")
-        elif msg.get("kind") == "trace" and (row := parse_command(msg)):
-            rows.append(row)
-    if r.returncode or errors:
-        sys.exit("lean failed:\n" + "\n".join(errors or [r.stderr[-2000:]]))
-    return rows, parse_totals(r.stderr)
+    rows, errors, bad = [], [], 0
+    with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as err:  # Lean writes UTF-8 whatever the locale
+        p = subprocess.Popen(cmd, cwd=project, stdout=subprocess.PIPE, stderr=err, encoding="utf-8", errors="replace")
+        finished = False
+        try:
+            for line in p.stdout:
+                if not line.startswith("{"):
+                    continue
+                try:
+                    msg = json.loads(line)
+                except json.JSONDecodeError:
+                    bad += 1  # a truncated message, e.g. when Lean was killed mid-line
+                    continue
+                if not isinstance(msg, dict):
+                    bad += 1
+                elif msg.get("severity") == "error":
+                    errors.append(f"{msg.get('fileName', file)}:{(msg.get('pos') or {}).get('line', '?')}: {str(msg.get('data', ''))[:300]}")
+                elif msg.get("kind") == "trace" and isinstance(msg.get("data"), str) and (row := parse_command(msg)):
+                    rows.append(row)
+            finished = True
+        finally:
+            if not finished:
+                p.kill()  # this script failed while reading: do not leave Lean running
+            code = p.wait()
+        err.seek(0)
+        stderr = err.read()
+    if code and not errors:
+        errors.append(stderr[-2000:].strip() or f"exit code {code}")
+    return merge_twins(rows), parse_totals(stderr), errors, code, bad
+
+
+def suspicious(rows, totals):
+    """Rows whose kernel span is longer than the whole file's kernel time: the span includes waiting, e.g. for equation lemmas
+    checked in a background task, which Lean counts as `blocked (unaccounted)`."""
+    limit = totals.get("type checking")
+    return set() if limit is None else {id(r) for r in rows if r["kernel_ms"] > limit * 1.05 + 1}
 
 
 def main():
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # `| head` ends the output quietly
+    for stream in (sys.stdout, sys.stderr):  # Lean names and sources are UTF-8, whatever the locale
+        stream.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("project", type=pathlib.Path)
     ap.add_argument("file", type=pathlib.Path)
@@ -148,20 +225,45 @@ def main():
     file = a.file if a.file.is_absolute() else (pathlib.Path.cwd() / a.file).resolve()
     if not file.exists():
         file = project / a.file
-    rows, totals = run(project, file, a.threshold_ms, a.asynch, lean_options(project, a.opts, a.no_lakefile))
-    if not rows:
-        sys.exit(f"no [Elab.command] spans above {a.threshold_ms} ms")
+    rows, totals, errors, code, bad = run(project, file, a.threshold_ms, a.asynch, lean_options(project, a.opts, a.no_lakefile))
     rows.sort(key=lambda r: -r["ms"])
-    print(f"{'ms':>10} {'kernel ms':>10} {'line':>6}  declaration")
-    for r in rows[: a.top]:
-        print(f"{r['ms']:10.1f} {r['kernel_ms']:10.1f} {r['line']:6}  {r['decl']}")
-    print(f"{sum(r['ms'] for r in rows):10.1f} {sum(r['kernel_ms'] for r in rows):10.1f} {'':6}  sum of {len(rows)} commands above {a.threshold_ms} ms")
-    print("\ncategory totals (-Dprofiler=true), ms:")
-    for c in CATEGORIES + sorted(set(totals) - set(CATEGORIES), key=lambda c: -totals[c]):
-        if c in totals:
-            print(f"{totals[c]:10.1f}  {c}{'  (kernel)' if c == 'type checking' else ''}")
+    flagged = suspicious(rows, totals)
+    if rows:
+        shown = rows[: a.top]
+        print(f"{'ms':>10} {'kernel ms':>10} {'line':>6}  declaration")
+        for r in shown:
+            print(f"{r['ms']:10.1f} {r['kernel_ms']:9.1f}{'*' if id(r) in flagged else ' '} {r['line']:6}  {display_name(r)}")
+        kernel_sum = sum(r["kernel_ms"] for r in rows)
+        print(f"{sum(r['ms'] for r in rows):10.1f} {kernel_sum:10.1f} {'':6}  sum of {len(rows)} commands above {a.threshold_ms} ms")
+        blocked = f"; Lean counts {totals['blocked (unaccounted)']:.1f} ms as blocked" if "blocked (unaccounted)" in totals else ""
+        if any(id(r) in flagged for r in shown):
+            print(f"* kernel span longer than the file's whole kernel time ({totals['type checking']:.1f} ms): it includes waiting" + blocked)
+        elif "type checking" in totals and kernel_sum > totals["type checking"] * 1.05 + 1:
+            print(f"kernel spans add up to {kernel_sum:.1f} ms, more than the file's kernel time ({totals['type checking']:.1f} ms): "
+                  "some of them include waiting" + blocked)
+    else:
+        print(f"no [Elab.command] spans above {a.threshold_ms} ms", file=sys.stderr)
+    if totals:
+        print("\ncategory totals (-Dprofiler=true), ms:")
+        for c in CATEGORIES + sorted(set(totals) - set(CATEGORIES), key=lambda c: -totals[c]):
+            if c in totals:
+                print(f"{totals[c]:10.1f}  {c}{'  (kernel)' if c == 'type checking' else ''}"
+                      + ("  (waiting on other tasks; inside some spans above)" if c == "blocked (unaccounted)" else ""))
+    for r in rows:
+        r["name"] = display_name(r)
     if a.json:
-        a.json.write_text(json.dumps({"file": str(file), "async": a.asynch, "rows": rows, "totals": totals}, indent=1))
+        a.json.write_text(json.dumps({"file": str(file), "async": a.asynch, "rows": rows, "totals": totals, "errors": errors,
+                                      "exit_code": code, "unparsable_lines": bad}, indent=1), encoding="utf-8")
+    if bad:
+        print(f"\n{bad} lines of Lean's output were not valid JSON (truncated?) and were skipped: the table may be incomplete",
+              file=sys.stderr)
+    if errors:
+        hint = ("\nhint: -DElab.async=false can exceed maxHeartbeats where an ordinary build does not; retry with --opt maxHeartbeats=0"
+                if any("maximum number of heartbeats" in e for e in errors) else "")
+        done = "the rows above are the commands that finished" if rows else "no command finished above the threshold"
+        sys.exit(f"\nlean failed ({len(errors)} errors; {done}):\n" + "\n".join(errors[:20]) + hint)
+    if not rows or bad:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

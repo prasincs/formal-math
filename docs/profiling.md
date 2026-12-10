@@ -51,6 +51,20 @@ are not reported, so the kernel column undercounts what the *type checking* tota
    message, and the `... in` wrapper is another whose time contains it. The tool skips the wrapper.
 5. **The interpreter has a recursion limit.** `#eval` of continuation-passing code aborts with "deep recursion was detected at
    'interpreter'", even with a large `--tstack`; see `lean_twin.py` below.
+6. **`-DElab.async=false` can exceed `maxHeartbeats`** where an ordinary build of the same module does not. `lean_profile.py`
+   then still lists the commands that finished, exits 1, and suggests `--opt maxHeartbeats=0`.
+7. **A kernel span can include waiting.** On one large project, a theorem whose `rw [f]` made Lean generate f's equation
+   lemmas showed about 110 s in its kernel span, while the file's whole kernel time was 24 s and Lean counted 108 s as
+   `blocked (unaccounted)`. The checking ran in a background task, and the span includes the wait. `lean_profile.py` marks a
+   row with `*` when its kernel span exceeds the file's kernel time, and prints the blocked total.
+   - This was reported from that project's run; a small test project did not reproduce it.
+   - `tools/tests/test_tools.py` checks the marking on canned output.
+8. **Profile a few files at a time.** One module of that project took 6.6 s inside `lake build`, and 20.7 s under
+   `lean_profile.py` alone (tracing has a cost). Thirty runs at once on 32 cores took 345 s. The category totals stayed
+   usable; the wall times did not.
+9. **Large modules.** `lean_profile.py` reads Lean's output as it arrives, and skips and counts lines that are not valid
+   JSON. One module of that project printed 53,209 trace lines at the 10 ms threshold. Raise the threshold for such
+   modules.
 
 ## `lake_buildtime.py`: a whole build
 
@@ -112,6 +126,9 @@ MS.conj (Bridge.lean:358–493): 11967.5 ms; 104 of 136 lines matched a span
 Limits:
 - Lines are matched by text, so a line with several tactics (`rw [h]; rfl`) is placed by its first one.
 - A line that ran under the threshold has no span.
+- Time outside any tactic has no line: a term-mode proof, or a `calc` step's relation. The largest such spans are listed
+  after the table, down to the term that took the time (`Elab.step: Lean.calc ...`); on one large project's proof, 54 s of
+  it was there and only 9 of 32 lines matched.
 - Formatting the span texts makes Lean's exit several times slower than the elaboration itself: about 4 minutes for
   `Bridge.lean`.
 - The time varies between runs: `MS.conj` took 9.1 s in the profile above and 12.0 s here.
@@ -124,6 +141,12 @@ counters and with `kernel.perf_event_paranoid = 2`. That setting forbids kernel 
 `cpu-clock` there instead of falling back to user space. `libleanshared.so` ships with symbols and DWARF debug info but without
 frame pointers: frame-pointer call graphs (`-g`) stop at the leaf, so that the inclusive table equals the self table. Hence
 `--call-graph dwarf`. Template arguments in C++ symbols are printed as `<…>`.
+
+Where it was reported not to run, on another project's machine (not reproduced here):
+- **Ubuntu 26.04 sets `kernel.perf_event_paranoid = 4`.** A normal user then cannot sample at all, not even `cpu-clock:u`.
+  Lowering it to 2 (`sudo sysctl -w kernel.perf_event_paranoid=2`) is a system-wide change, made by the machine's owner.
+- **On an AWS Graviton4 VM, perf 7.0.14 refused `cpu-clock` even as root:** "PMU Hardware doesn't support
+  sampling/overflow-interrupts". No workaround was found there; use another machine or the CI job.
 
 Measured in CI (`.github/workflows/tools.yml`, perf 6.1 in the container, GitHub runner, kernel 7.0) on
 `tools/tests/fixtures/Slow.lean`, whose time is a `decide +kernel` on `Nat` arithmetic:
@@ -174,9 +197,15 @@ afford.
 Limits:
 
 - The helpers' motive is non-dependent. A dependent use fails to elaborate in the twin, and the failure is visible.
-- The twin computes the recursive argument of `List.twinRec` and `Nat.twinRec` eagerly. The values are the same as the kernel's,
-  but the work can be greater.
-- Only `Init`, `Std` and `Lean` imports can be linked.
+- When the step of a `Nat.rec` or `List.rec` ignores the recursive result (`fun m _ => ...`), as in
+  `st n f := Nat.rec (f 0) (fun m _ => f (m + 1)) n`, the twin compiles a case split (`Nat.twinCases`) that runs the step
+  once, as the kernel does. An earlier version computed the ignored results, `n` evaluations of the step: on code that binds
+  large numbers this way it did not finish in 10 minutes where the kernel-faithful version takes milliseconds.
+  `tools/tests/fixtures/IgnoredRec.lean` evaluates `st (2^40) f`.
+- Where the step does use the recursive result, `List.twinRec` and `Nat.twinRec` compute it eagerly. The values are the same
+  as the kernel's, but the work can be greater.
+- Only `Init`, `Std` and `Lean` imports can be linked. Definitions in a module that imports Mathlib, or a project module that
+  does, cannot be twinned.
 
 Measured on `tools/tests/fixtures/KernelCPS.lean` (Lean 4.33.1, 4-core VM):
 
@@ -206,7 +235,7 @@ takes 40.5 s of wall time:
      802.5       24.8    855  MS.cp_eq
      800.2       22.7   1431  MS.numerics
      696.1       44.9    180  MS.series_of_dedekind
-   35815.7     1345.1         sum of 83 commands above 10 ms
+   34079.9     1345.2         sum of 67 commands above 10 ms
 
 category totals (-Dprofiler=true), ms:
     1780.0  type checking  (kernel)
@@ -223,7 +252,7 @@ Reading:
 - **Elaboration, not the kernel.** The kernel takes 1.8 s of about 37 s.
 - **Typeclass inference** takes 20.5 s, more than half. The file works in towers of rings, fields and algebras (`IsScalarTower`,
   `IsIntegral`, Galois groups), where instance search is expensive.
-- **Three theorems** (`conj`, `arc`, `descend`) take 49% of the commands' time.
+- **Three theorems** (`conj`, `arc`, `descend`) take 52% of the commands' time.
 - **`MS.conj`.** One line, `let μ : N →ₐ[E] L := IsAlgClosed.lift`, takes a fifth of its time. Two instance searches for
   `Module.IsTorsionFree` make up nearly all of that line. The rest is spread over `have` and `let` steps of 0.3–1 s each, such
   as `have finG : Finite G := ...` and `have st2 : IsScalarTower R N Ω := ...`. See `lean_timeline.py` below.
@@ -235,12 +264,21 @@ The same file with `--async` (the default elaboration mode) gives a different an
 |---|---|---|
 | `MS.conj` in its `[Elab.command]` span | 9102 ms | 49 ms |
 | kernel span of the inductive `MS.Slp` (line 936) | 31 ms (whole command) | 11 038 ms |
-| sum of `[Elab.command]` spans | 35.8 s | 13.0 s |
+| sum of `[Elab.command]` spans, a later pair of runs (see below) | 43.5 s | 16.8 s |
 | sum of `[Elab.async]` spans | none | 41.3 s, more than the 24 s wall time |
 
 The proofs left their commands, and the `Slp` kernel span contains about 11 s of waiting. In this file the per-proof
 `[Elab.async]` spans were inflated only moderately against the synchronous times: median 1.06×, at most 1.5× over 52 proofs.
 The large errors were in where the time landed.
+
+**A correction.** An earlier version of `lean_profile.py` listed 16 commands of this file twice. Lean reports each of them
+twice with the same time, once as `Exp.add` without kernel time and once as `MS.Exp.add` with it. The rows are now merged
+by position (line and column), so two commands on one line stay apart.
+- The table above has been corrected from the original run's saved rows: it previously said 83 commands summing to
+  35.8 s.
+- The sums of `[Elab.command]` spans are from a later pair of runs with the fixed tool, back to back
+  (`lean_profile.py orbit-closure Bridge.lean`, then the same with `--async`). In that pair `MS.conj` took 11.6 s
+  synchronously and 78 ms asynchronously. The VM was slower than in the original run.
 
 The other files of the project: `OrbitStatement.lean` 4.6 s wall, nearly all import (3.2 s); `BorderDet.lean` 7.4 s, slowest
 `MS.arc_general` 645 ms; `Variants.lean` 6.7 s, slowest `MS.arc_of_zariski` 970 ms. The project has no kernel-oriented definitions,
