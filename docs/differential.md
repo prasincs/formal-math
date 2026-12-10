@@ -76,9 +76,57 @@ certificates) in a module, `lake build` it, and import it.
 `--json` writes the counts, each disagreement with its kernel verdict and which side was right, the sample, and the time
 spent in each engine.
 
-## Shrinking a disagreement
+## Generating cases
 
-A disagreement on a large input says something is wrong, not what. `--shrink CMD` makes it small first:
+`--generate CMD --examples N` adds N generated cases. The pattern is Hypothesis's (MacIver and Donaldson,
+[Test-Case Reduction via Test-Case Generation](https://drops.dagstuhl.de/entities/document/10.4230/LIPIcs.ECOOP.2020.13),
+ECOOP 2020): the generator makes every random decision through one function, `draw(n)`, which returns an integer in
+`[0, n)`. The tool owns the sequence of draws, which it calls choices, and so can shrink a failure without knowing
+anything about the domain.
+
+The generator reads requests and writes one answer per request, both as JSON lines:
+
+```
+in:  {"id": 7, "seed": 1234, "choices": []}
+out: {"id": 7, "prop": "...", "input": "...", "choices": [37, 1, 3]}      or      {"id": 7, "reject": true}
+```
+
+The k-th draw is `min(choices[k], n - 1)` while the given choices last, then random from `seed`, or `0` when `seed` is
+null. The answer lists the values actually drawn. `reject` discards a draw that does not meet a precondition, as
+`assume` does elsewhere. A complete generator for sums, in Python:
+
+```python
+import json, random, sys
+for line in sys.stdin:
+    r = json.loads(line)
+    rnd, drawn = random.Random(r["seed"]), []
+    def draw(n):
+        k = len(drawn)
+        v = min(r["choices"][k], n - 1) if k < len(r["choices"]) else (rnd.randrange(n) if r["seed"] is not None else 0)
+        drawn.append(v)
+        return v
+    n = draw(60)
+    m = sum(range(n)) + (draw(5) + 1 if draw(2) else 0)      # sometimes true, sometimes off by 1-5
+    print(json.dumps({"id": r["id"], "prop": f"(List.range {n}).foldl (· + ·) 0 = {m}",
+                      "input": f"sum {n} {m}", "choices": drawn}))
+```
+
+A generated disagreement is shrunk by its choices, with no shrinker. Each round:
+1. Build smaller sequences: delete blocks of 8, 4, 2 or 1 choices; zero blocks; lower one value to `0`, `v - 2^j` or
+   `v >> j`; put an adjacent pair in order.
+2. Regenerate a case from each.
+3. Keep the smallest one, in shortlex order (shorter first, then lexicographic), on which the implementation and the
+   evaluator still disagree.
+
+Every shrunk case is one the generator could have produced, so it meets the same preconditions. Zero is the simplest
+value, so write generators where `draw` returning 0 means the simplest choice: an empty list, the first option, the
+smallest number. The report gives each disagreement's choices and the shrunk case's choices, so a run can be replayed.
+
+At most `--shrink-limit` disagreements are shrunk (default 3), and the report counts the rest.
+
+## Shrinking a disagreement with your own shrinker
+
+For cases from a file, which have no choices, `--shrink CMD` does the same job with a shrinker you write:
 
 ```
 python3 tools/lean_diff.py PROJECT cases.jsonl --shrink "python3 shrink.py" -- ./my-checker
@@ -100,10 +148,13 @@ how many steps it took, and why shrinking stopped, if it stopped early.
 
 ## Making cases
 
-The tool takes cases; it does not invent them. Agreement on valid inputs alone says little, so include inputs that should
-fail: change one number in a known-good input, drop an element, swap two. A mutant that stays `true` is a field the
-specification does not constrain, which is worth a look either way.
+Agreement on valid inputs alone says little, so make cases that should fail too, from a file or a generator. Start
+from known-good inputs and change one number, drop an element, or swap two. A generator should make the
+proposition false often, not only by chance. A mutant that stays `true` is a field the specification does not
+constrain, which is worth a look either way.
 
-Tests: `tools/tests/test_lean_diff.py` runs the real evaluator and kernel with a fake implementation and a fake
-shrinker. The cases include an evaluator made to lie with `@[implemented_by]`, which only the kernel catches, and a
-shrinker that writes broken candidates or fails.
+Tests: `tools/tests/test_lean_diff.py` runs the real evaluator and kernel with a fake implementation, a fake
+generator and a fake shrinker. The cases include:
+- an evaluator made to lie with `@[implemented_by]`, which only the kernel catches;
+- generated failures that shrink to the smallest failing case, including past values the generator rejects;
+- a shrinker that writes broken candidates or fails, and a generator that writes junk or rejects everything.

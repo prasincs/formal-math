@@ -58,6 +58,27 @@ for n in sorted({xs and int(xs[0]) // 2, int(xs[0]) - 1}):
         print(json.dumps({"prop": "(List.range %d).foldl (· + ·) 0 = %d" % (n, m), "input": "sum %d %d" % (n, m)}))
 '''
 
+GEN = r'''import json, os, random, sys
+mode = os.environ.get("FAKE_GEN", "ok")
+for line in sys.stdin:
+    r = json.loads(line)
+    ch, rnd, drawn = r["choices"], random.Random(r["seed"]), []
+    def draw(n):
+        k = len(drawn)
+        v = min(ch[k], n - 1) if k < len(ch) else (rnd.randrange(n) if r["seed"] is not None else 0)
+        drawn.append(v)
+        return v
+    n = draw(60)
+    m = sum(range(n)) + (draw(5) + 1 if draw(2) else 0)
+    if mode == "junk":
+        print("not json")
+    elif mode == "reject-all" or (mode == "reject-odd" and n % 2):
+        print(json.dumps({"id": r["id"], "reject": True}))
+    else:
+        print(json.dumps({"id": r["id"], "prop": "(List.range %d).foldl (· + ·) 0 = %d" % (n, m),
+                          "input": "sum %d %d" % (n, m), "choices": drawn}))
+'''
+
 SUMS = [("s1", 10, 45), ("s2", 10, 44), ("s3", 100, 4950), ("s4", 7, 0)]
 
 
@@ -81,15 +102,16 @@ class LeanDiff(unittest.TestCase):
         (self.dir / "Header.lean").write_text(HEADER)
         (self.dir / "fake.py").write_text(FAKE)
         (self.dir / "shrink.py").write_text(SHRINK)
+        (self.dir / "gen.py").write_text(GEN)
 
-    def run_diff(self, cases, mode="ok", *opts, shrink_mode="ok"):
-        (self.dir / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+    def run_diff(self, cases, mode="ok", *opts, shrink_mode="ok", gen_mode="ok"):
+        (self.dir / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases or []))
         out = self.dir / "report.json"
         out.unlink(missing_ok=True)
-        p = subprocess.run([sys.executable, str(TOOL), str(self.dir), str(self.dir / "cases.jsonl"),
+        p = subprocess.run([sys.executable, str(TOOL), str(self.dir), *([str(self.dir / "cases.jsonl")] if cases is not None else []),
                             "--header", str(self.dir / "Header.lean"), "--json", str(out), *opts,
                             "--", sys.executable, str(self.dir / "fake.py")],
-                           env=os.environ | {"FAKE_MODE": mode, "FAKE_SHRINK": shrink_mode}, capture_output=True, text=True)
+                           env=os.environ | {"FAKE_MODE": mode, "FAKE_SHRINK": shrink_mode, "FAKE_GEN": gen_mode}, capture_output=True, text=True)
         return p, (json.loads(out.read_text()) if out.exists() else None)
 
     def sums(self):
@@ -160,6 +182,44 @@ class LeanDiff(unittest.TestCase):
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
         row, = r["disagreements"]
         self.assertEqual((row["name"], row["right"], row["shrink_steps"]), ("e3", "implementation", 0))
+
+    def gen_opts(self, *more):
+        return ("--kernel-sample", "0", "--generate", f"{sys.executable} {self.dir / 'gen.py'}", *more)
+
+    def test_generated_cases_that_agree_pass(self):
+        p, r = self.run_diff(None, "ok", *self.gen_opts("--examples", "40", "--seed", "3"))
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual((r["generated"], r["rejected"], r["disagreements"]), (40, 0, []))
+        self.assertGreater(r["false"], 0)  # the generator makes false cases too
+        self.assertLessEqual(r["cases"], 40)  # duplicates dropped
+
+    def test_a_generated_disagreement_shrinks_by_its_choices_without_a_shrinker(self):
+        # wrong for every sum with n >= 5; the smallest choice sequence that still fails is n = 5, correct sum
+        p, r = self.run_diff(None, "ge5", *self.gen_opts("--examples", "30", "--seed", "1", "--shrink-limit", "1"))
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        first = r["disagreements"][0]
+        self.assertEqual(first["shrunk"], dict(prop="(List.range 5).foldl (· + ·) 0 = 10", input="sum 5 10", impl=False,
+                                               eval=True, kernel="accepted", right="evaluator", choices=[5, 0]))
+        self.assertTrue(all("shrunk" not in d for d in r["disagreements"][1:]))
+        self.assertEqual(r["unshrunk"], len(r["disagreements"]) - 1)
+
+    def test_rejected_draws_are_never_shrunk_into(self):
+        # the generator rejects odd n, so the smallest failing case it can produce is n = 6
+        p, r = self.run_diff(None, "ge5", *self.gen_opts("--examples", "30", "--seed", "1", "--shrink-limit", "1"),
+                             gen_mode="reject-odd")
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertGreater(r["rejected"], 0)
+        self.assertEqual(r["disagreements"][0]["shrunk"]["input"], "sum 6 15")
+
+    def test_generator_errors_and_name_clashes(self):
+        for gen_mode, msg in [("junk", "not JSON"), ("reject-all", "rejected every request")]:
+            with self.subTest(gen_mode=gen_mode):
+                p, r = self.run_diff(None, "ok", *self.gen_opts("--examples", "5"), gen_mode=gen_mode)
+                self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+                self.assertIn(msg, p.stderr)
+        p, _ = self.run_diff([sum_case("gen0", 1, 0)], "ok", *self.gen_opts("--examples", "5"))
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn("gen0", p.stderr)
 
     def test_protocol_errors_from_the_implementation(self):
         for mode, msg in [("drop:s3", "did not answer"), ("junk", "unexpected line"), ("fail", "exited 3")]:
