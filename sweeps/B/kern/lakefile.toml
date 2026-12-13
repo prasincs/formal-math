@@ -1,0 +1,4 @@
+name = "sweep"
+defaultTargets = ["Sweep"]
+[[lean_lib]]
+name = "Sweep"

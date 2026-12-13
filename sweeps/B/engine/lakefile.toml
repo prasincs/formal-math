@@ -1,0 +1,4 @@
+name = "evalsweep"
+[[lean_exe]]
+name = "engine"
+root = "Main"
