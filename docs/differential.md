@@ -70,11 +70,30 @@ certificates) in a module, `lake build` it, and import it.
 ## Exit codes and report
 
 - `0`: every case agrees, and the kernel accepted every sampled case.
-- `1`: a disagreement, or any kernel verdict other than accepted.
+- `1`: a disagreement, any kernel verdict other than accepted, or (with `--kernels`) a checker that does not accept.
 - `2`: bad cases, a protocol error, or a Lean error while evaluating; the message names the case.
 
 `--json` writes the counts, each disagreement with its kernel verdict and which side was right, the sample, and the time
 spent in each engine.
+
+## Every checker bundled with Lean
+
+`--kernels` replays each case the kernel judged through every checker that ships with Lean 4.37 and later: Lean's
+kernel in default and paranoid mode, lean4lean, nanoda, con-leche and con-ron. Each case is stated with the kernel's
+answer (the evaluator's when the kernel accepted it, the negation when it rejected it), compiled from `PROJECT` into a
+temporary directory, exported with `leanexport`, and checked by `lake check --from-export --paranoid --json`, which runs
+the checkers in a sandbox. Nothing is written to `PROJECT`. A checker that does not accept fails the run; the report has
+each checker's judgement, the axioms used, and the output of every checker that did not succeed.
+
+The export holds the whole import closure, so each run rechecks the imported libraries as well. For two cases that
+import only Lean's core library, the step took 279 s of a 280 s run, with all six checkers accepting:
+
+```
+lean_diff.py proj cases.jsonl --header Header.lean --kernels -- python3 impl.py
+```
+
+(`proj` is a copy of `tools/tests/fixtures`, `Header.lean` and `cases.jsonl` are the `even` header and the cases `s1`
+and `e3` from `tools/tests/test_lean_diff.py`, on Lean 4.37.0.) Batch many cases into one run.
 
 ## Generating cases
 
@@ -157,4 +176,6 @@ Tests: `tools/tests/test_lean_diff.py` runs the real evaluator and kernel with a
 generator and a fake shrinker. The cases include:
 - an evaluator made to lie with `@[implemented_by]`, which only the kernel catches;
 - generated failures that shrink to the smallest failing case, including past values the generator rejects;
-- a shrinker that writes broken candidates or fails, and a generator that writes junk or rejects everything.
+- a shrinker that writes broken candidates or fails, and a generator that writes junk or rejects everything;
+- `--kernels` with a fake `lake check`: the theorems it receives, a checker that rejects, and a report that is junk or
+  contradicts its exit code.

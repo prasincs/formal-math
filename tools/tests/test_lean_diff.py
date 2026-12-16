@@ -79,6 +79,35 @@ for line in sys.stdin:
                           "input": "sum %d %d" % (n, m), "choices": drawn}))
 '''
 
+# Stands in for `lake` on PATH: `env leanexport` copies the compiled module's source as the "export" (so the test can read
+# the theorems), `check` answers as FAKE_CHECK says, anything else goes to the real lake.
+FAKE_LAKE = r'''import json, os, sys
+args, real = sys.argv[1:], os.environ["REAL_LAKE"]
+if args[:2] == ["env", "leanexport"]:
+    d = os.environ["LEAN_PATH"].split(os.pathsep)[0]
+    assert os.path.exists(os.path.join(d, args[2] + ".olean")), "module not compiled"
+    sys.stdout.write(open(os.path.join(d, args[2] + ".lean")).read())
+    sys.exit(0)
+if args[:1] != ["check"]:
+    os.execv(real, [real] + args)
+mode = os.environ.get("FAKE_CHECK", "ok")
+with open(os.environ["FAKE_CHECK_LOG"], "w") as f:
+    json.dump({"args": args, "export": open(args[args.index("--from-export") + 1]).read()}, f)
+if mode == "junk":
+    print("not json")
+    sys.exit(1)
+names = ["Lean default", "Lean paranoid", "lean4lean", "nanoda", "con-leche", "con-ron"]
+ok = {"output": {"proc": {"stdout": "", "stderr": ""}}, "judgement": "success"}
+kernels = {n: ok for n in names}
+if mode.startswith("reject:"):
+    kernels[mode[7:]] = {"output": {"proc": {"stdout": "", "stderr": "type mismatch at leanDiff_s1"}}, "judgement": "failure"}
+accepted = mode in ("ok", "lie")
+print(json.dumps({"version": "0.1.0", "sandboxed": True, "judgement": "accepted" if accepted else "rejected",
+                  "report": {"kernel_reports": kernels,
+                             "check_axioms": {"output": {"str": {"string": "Uses axioms: propext"}}, "judgement": "success"}}}))
+sys.exit(0 if mode == "ok" else 1)
+'''
+
 SUMS = [("s1", 10, 45), ("s2", 10, 44), ("s3", 100, 4950), ("s4", 7, 0)]
 
 
@@ -104,14 +133,15 @@ class LeanDiff(unittest.TestCase):
         (self.dir / "shrink.py").write_text(SHRINK)
         (self.dir / "gen.py").write_text(GEN)
 
-    def run_diff(self, cases, mode="ok", *opts, shrink_mode="ok", gen_mode="ok"):
+    def run_diff(self, cases, mode="ok", *opts, shrink_mode="ok", gen_mode="ok", env=None):
         (self.dir / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases or []))
         out = self.dir / "report.json"
         out.unlink(missing_ok=True)
         p = subprocess.run([sys.executable, str(TOOL), str(self.dir), *([str(self.dir / "cases.jsonl")] if cases is not None else []),
                             "--header", str(self.dir / "Header.lean"), "--json", str(out), *opts,
                             "--", sys.executable, str(self.dir / "fake.py")],
-                           env=os.environ | {"FAKE_MODE": mode, "FAKE_SHRINK": shrink_mode, "FAKE_GEN": gen_mode}, capture_output=True, text=True)
+                           env=os.environ | {"FAKE_MODE": mode, "FAKE_SHRINK": shrink_mode, "FAKE_GEN": gen_mode} | (env or {}),
+                           capture_output=True, text=True)
         return p, (json.loads(out.read_text()) if out.exists() else None)
 
     def sums(self):
@@ -220,6 +250,61 @@ class LeanDiff(unittest.TestCase):
         p, _ = self.run_diff([sum_case("gen0", 1, 0)], "ok", *self.gen_opts("--examples", "5"))
         self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
         self.assertIn("gen0", p.stderr)
+
+    def run_kernels(self, cases, mode, check_mode, *opts):
+        bindir = self.dir / "bin"
+        bindir.mkdir(exist_ok=True)
+        (bindir / "lake").write_text(f"#!{sys.executable}\n{FAKE_LAKE}")
+        (bindir / "lake").chmod(0o755)
+        log = self.dir / "check.json"
+        log.unlink(missing_ok=True)
+        env = {"PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}", "REAL_LAKE": shutil.which("lake"),
+               "FAKE_CHECK": check_mode, "FAKE_CHECK_LOG": str(log)}
+        p, r = self.run_diff(cases, mode, "--kernels", *opts, env=env)
+        return p, r, (json.loads(log.read_text()) if log.exists() else None)
+
+    def test_kernels_replays_each_judged_case_with_the_kernels_answer(self):
+        # e3: the evaluator lies and the kernel rejects, so the checkers get the negation; s1, s2: sampled agreements
+        p, r, log = self.run_kernels(self.sums()[:2] + [EVEN3], "ok", "ok", "--kernel-sample", "2")
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)  # the disagreement still fails the run
+        self.assertEqual(log["args"][-2:], ["--paranoid", "--json"])
+        thms = sorted(l for l in log["export"].splitlines() if l.startswith("theorem"))
+        self.assertEqual(thms, [
+            "theorem leanDiff_e3 : decide (even 3 = true) = false := by decide +kernel",
+            "theorem leanDiff_s1 : decide ((List.range 10).foldl (· + ·) 0 = 45) = true := by decide +kernel",
+            "theorem leanDiff_s2 : decide ((List.range 10).foldl (· + ·) 0 = 44) = false := by decide +kernel"])
+        self.assertIn("@[implemented_by fakeEven]", log["export"])  # the header travels with the theorems
+        self.assertEqual((r["checkers"]["judgement"], r["checkers"]["theorems"], r["checkers"]["output"]), ("accepted", 3, {}))
+        self.assertEqual(set(r["checkers"]["checkers"].values()), {"success"})
+        self.assertIn("checkers on 3 theorem(s)", p.stdout)
+
+    def test_kernels_passes_when_all_checkers_accept(self):
+        p, r, _ = self.run_kernels(self.sums(), "ok", "ok", "--kernel-sample", "4")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(r["checkers"]["theorems"], 4)
+
+    def test_kernels_fails_when_one_checker_rejects(self):
+        p, r, _ = self.run_kernels(self.sums(), "ok", "reject:con-leche", "--kernel-sample", "4")
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertEqual((r["checkers"]["judgement"], r["checkers"]["checkers"]["con-leche"]), ("rejected", "failure"))
+        self.assertEqual(r["checkers"]["output"], {"con-leche": "type mismatch at leanDiff_s1"})
+        self.assertIn("CHECKER con-leche: type mismatch at leanDiff_s1", p.stdout)
+        self.assertIn("FAIL", p.stdout)
+
+    def test_kernels_refuses_a_report_it_cannot_trust(self):
+        # junk output; and a judgement that contradicts the exit code
+        for mode in ("junk", "lie"):
+            with self.subTest(mode=mode):
+                p, r, _ = self.run_kernels(self.sums(), "ok", mode, "--kernel-sample", "4")
+                self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+                self.assertIn("lake check exited 1", p.stderr)
+                self.assertIsNone(r)
+
+    def test_kernels_with_nothing_judged_runs_no_checker(self):
+        p, r, log = self.run_kernels(self.sums(), "ok", "ok", "--kernel-sample", "0")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIsNone(log)
+        self.assertIsNone(r["checkers"])
 
     def test_protocol_errors_from_the_implementation(self):
         for mode, msg in [("drop:s3", "did not answer"), ("junk", "unexpected line"), ("fail", "exited 3")]:

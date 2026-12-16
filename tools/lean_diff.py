@@ -2,7 +2,7 @@
 """Differential testing of an external checker against a Lean specification, with the kernel as judge.
 
     lean_diff.py PROJECT [CASES] [--header FILE] [--generate CMD [--examples N]] [--shrink CMD] [--kernel-sample N]
-                 [--seed S] [--json OUT] -- IMPL [ARGS...]
+                 [--kernels] [--seed S] [--json OUT] -- IMPL [ARGS...]
 
 CASES is JSON lines, one case each: {"name": "c1", "prop": "<a decidable Lean Prop>", "input": "<one line for IMPL>"}.
 IMPL reads "name<TAB>input" lines on stdin and writes one "name true|false" line per case.
@@ -28,10 +28,15 @@ candidate on which IMPL and the evaluator still disagree replaces the case, unti
 runs out; candidates that do not elaborate, or that IMPL does not answer, are skipped. The kernel judges the original and
 the smallest case.
 
+With --kernels, every case the kernel judged is stated with the kernel's answer (the evaluator's when accepted, its
+negation when rejected) and replayed through every checker bundled with Lean: compiled from PROJECT, exported with
+`leanexport`, and checked sandboxed by `lake check --from-export --paranoid --json` (Lean 4.37 or later). The export
+holds the whole import closure, so every run rechecks the imported libraries too.
+
 At most --shrink-limit disagreements are shrunk (default 3): generated ones by their choices, the rest by --shrink.
 
 Exit 0 when IMPL and the evaluator agree and the kernel accepts every checked case; 1 on a disagreement or any other
-kernel verdict (a rejection, or an error such as a reduction that does not finish); 2 on bad cases, a protocol error from
+kernel verdict (a rejection, or an error such as a reduction that does not finish) or a checker that does not accept; 2 on bad cases, a protocol error from
 IMPL, or a Lean error while evaluating.
 
 Both Lean runs elaborate the header again. Keep large definitions in a built module and import it from the header.
@@ -191,6 +196,54 @@ def judge(project, header, cases, ev, timeout):
     return verdict, dt
 
 
+def kernel_text(out):
+    if not isinstance(out, dict):
+        return ""
+    if isinstance(out.get("proc"), dict):
+        return "\n".join(str(out["proc"].get(k) or "") for k in ("stdout", "stderr")).strip()
+    return str((out.get("str") or {}).get("string") or "").strip()
+
+
+def checkers(project, header, cases, value, timeout):
+    """Replay each case, stated with the Lean kernel's answer, through every checker bundled with Lean: the module is
+    compiled from PROJECT into a temporary directory, exported with `leanexport`, and checked with
+    `lake check --from-export --paranoid --json`. Returns {judgement, checkers: {name: judgement}, axioms, output}."""
+    blocks = [f'theorem leanDiff_{c["name"]} : decide ({c["prop"]}) = {str(value[c["name"]]).lower()} := by decide +kernel'
+              for c in cases]
+    text, _ = lean_file(header, blocks)
+    with tempfile.TemporaryDirectory() as d:
+        src, olean, export = (os.path.join(d, "LeanDiffKernels." + x) for x in ("lean", "olean", "ndjson"))
+        with open(src, "w", encoding="utf-8") as f:
+            f.write(text)
+        p = subprocess.run(["lake", "env", "lean", "--root=" + d, "-o", olean, src], cwd=project, capture_output=True,
+                           text=True, encoding="utf-8", errors="replace", timeout=timeout)
+        if p.returncode:
+            raise Bad(f"Lean did not compile the theorems for the checkers: {(p.stdout + p.stderr).strip()[:500]}")
+        env = dict(os.environ, LEAN_PATH=os.pathsep.join(filter(None, [d, os.environ.get("LEAN_PATH")])))
+        with open(export, "w", encoding="utf-8") as f:
+            p = subprocess.run(["lake", "env", "leanexport", "LeanDiffKernels"], cwd=project, env=env, stdout=f,
+                               stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+        if p.returncode:
+            raise Bad(f"leanexport exited {p.returncode}: {p.stderr.strip()[-500:]}")
+        p = subprocess.run(["lake", "check", "--from-export", export, "--paranoid", "--json"], cwd=project,
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+    try:
+        r = json.loads(p.stdout)
+        kernels = r["report"]["kernel_reports"]
+        if not isinstance(kernels, dict) or not kernels or not isinstance(r["judgement"], str):
+            raise TypeError
+    except (json.JSONDecodeError, KeyError, TypeError):
+        raise Bad(f"lake check exited {p.returncode} without a JSON report: {(p.stdout + p.stderr).strip()[-500:]}") \
+            from None
+    if p.returncode not in (0, 1) or (p.returncode == 0) != (r["judgement"] == "accepted"):
+        raise Bad(f"lake check exited {p.returncode} with judgement {r['judgement']!r}")
+    axioms = (r["report"].get("check_axioms") or {})
+    return dict(judgement=r["judgement"], checkers={k: v.get("judgement") for k, v in sorted(kernels.items())},
+                axioms=dict(judgement=axioms.get("judgement"), output=kernel_text(axioms.get("output"))),
+                output={k: kernel_text(v.get("output"))[-500:] for k, v in sorted(kernels.items())
+                        if v.get("judgement") != "success"})
+
+
 def one_line_case(c):
     return (isinstance(c, dict) and isinstance(c.get("prop"), str) and isinstance(c.get("input"), str)
             and not any(ch in c["input"] for ch in "\t\r\n"))
@@ -329,6 +382,8 @@ def main(argv=None):
     ap.add_argument("--examples", type=int, default=100, help="cases to generate (default 100)")
     ap.add_argument("--shrink-limit", type=int, default=3, help="most disagreements to shrink (default 3)")
     ap.add_argument("--shrink-rounds", type=int, default=100, help="most shrinking steps per disagreement (default 100)")
+    ap.add_argument("--kernels", action="store_true",
+                    help="also replay every kernel-judged case through all checkers bundled with Lean (lake check --paranoid)")
     ap.add_argument("--json", help="also write the full report here")
     a = ap.parse_args(argv[:cut])
     if not impl:
@@ -370,6 +425,14 @@ def main(argv=None):
         ev.update({s[0]["name"]: s[1][1] for s in small.values() if s[2]})
         judged = differ + shrunk + sample
         verdict, t_kernel = judge(a.project, header, judged, ev, a.timeout) if judged else ({}, 0.0)
+        six, t_six = None, time.monotonic()
+        if a.kernels:
+            decided = [c for c in judged if verdict[c["name"]] in ("accepted", "rejected")]
+            if decided:
+                six = checkers(a.project, header, decided, {c["name"]: ev[c["name"]] == (verdict[c["name"]] == "accepted")
+                                                            for c in decided}, a.timeout)
+                six["theorems"] = len(decided)
+        t_six = time.monotonic() - t_six
     except (Bad, OSError, subprocess.TimeoutExpired) as e:
         print(f"lean_diff: {e}", file=sys.stderr)
         return 2
@@ -398,7 +461,8 @@ def main(argv=None):
                   unshrunk=len(differ) - len(small) if (a.shrink or a.generate) else 0,
                   disagreements=rows, sampled=sampled,
                   seconds=dict(impl=round(t_impl, 3), eval=round(t_eval, 3), shrink=round(t_shrink, 3),
-                               kernel=round(t_kernel, 3)))
+                               kernel=round(t_kernel, 3), **({"checkers": round(t_six, 3)} if a.kernels else {})),
+                  **({"checkers": six} if a.kernels else {}))
     if a.generate:
         print(f"generated {report['generated']} cases ({rejected} rejected, duplicates dropped)")
     print(f"{len(cases)} cases ({report['false']} false): implementation {t_impl:.2f} s, "
@@ -417,7 +481,16 @@ def main(argv=None):
     for s in sampled:
         if s["kernel"] != "accepted":
             print(f"  KERNEL {s['kernel']} {s['name']}: both said {str(s['value']).lower()}")
-    bad = rows or any(s["kernel"] != "accepted" for s in sampled)
+    if six:
+        print(f"checkers on {six['theorems']} theorem(s), {t_six:.2f} s: {six['judgement']} ("
+              + ", ".join(f"{k} {v}" for k, v in six["checkers"].items()) + f"; axioms {six['axioms']['judgement']})")
+        for k, out in six["output"].items():
+            print(f"  CHECKER {k}: {out.splitlines()[-1][:300] if out else '(no output)'}")
+        if six["judgement"] != "accepted" and six["axioms"]["judgement"] != "success":
+            print(f"  AXIOMS: {six['axioms']['output'][:300]}")
+    elif a.kernels:
+        print("checkers: no case with a kernel verdict to replay")
+    bad = rows or any(s["kernel"] != "accepted" for s in sampled) or (six and six["judgement"] != "accepted")
     print("FAIL" if bad else f"OK: all agree; the kernel accepted {len(sample)} sampled case(s)")
     if a.json:
         with open(a.json, "w", encoding="utf-8") as f:
