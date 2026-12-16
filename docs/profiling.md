@@ -211,7 +211,8 @@ Measured on `tools/tests/fixtures/KernelCPS.lean` (Lean 4.33.1, 4-core VM):
 
 - **Interpreter.** `#eval` of the continuation-passing sum `sumC` over a list of 3·10⁶ elements aborts with "deep recursion was
   detected at 'interpreter'", both at the default stack and with `--tstack=4000000`. With `--tstack=64000000`, thread creation
-  fails.
+  fails. Re-measured on Lean 4.37.0, whose release speeds up the interpreter: it still aborts, after 3.5 s at the default stack
+  (4.2 s on 4.33.1). `lean KernelCPS.lean` with `#eval sumC (List.replicate 3000000 1) id` appended.
 - **Twin.** The native twin computes the same sum, and the `List.rec` version `sumK`, on the default 8 MB stack.
 - **Twin, 10⁷ elements.** At 10⁷ elements the native code overflows too, even with `ulimit -s unlimited`, since the continuation
   chain is that deep.
