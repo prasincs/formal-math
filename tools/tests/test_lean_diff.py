@@ -108,6 +108,16 @@ print(json.dumps({"version": "0.1.0", "sandboxed": True, "judgement": "accepted"
 sys.exit(0 if mode == "ok" else 1)
 '''
 
+# An external checker in the Lean Kernel Arena's convention: records the export it reads, then exits as FAKE_CHECKER says.
+FAKE_CHECKER = r'''import os, sys
+data = sys.stdin.read()
+mode = os.environ.get("FAKE_CHECKER", "ok")
+with open(os.environ["FAKE_CHECKER_LOG"], "w") as f:
+    f.write(data)
+print({"ok": "checked", "reject": "type mismatch at leanDiff_s1", "decline": "unsupported", "crash": "panic"}[mode])
+sys.exit({"ok": 0, "reject": 1, "decline": 2, "crash": 101}[mode])
+'''
+
 SUMS = [("s1", 10, 45), ("s2", 10, 44), ("s3", 100, 4950), ("s4", 7, 0)]
 
 
@@ -251,16 +261,18 @@ class LeanDiff(unittest.TestCase):
         self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
         self.assertIn("gen0", p.stderr)
 
-    def run_kernels(self, cases, mode, check_mode, *opts):
+    def run_kernels(self, cases, mode, check_mode, *opts, kernels=True, checker_mode="ok"):
         bindir = self.dir / "bin"
         bindir.mkdir(exist_ok=True)
         (bindir / "lake").write_text(f"#!{sys.executable}\n{FAKE_LAKE}")
         (bindir / "lake").chmod(0o755)
         log = self.dir / "check.json"
         log.unlink(missing_ok=True)
+        (self.dir / "checker.py").write_text(FAKE_CHECKER)
         env = {"PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}", "REAL_LAKE": shutil.which("lake"),
-               "FAKE_CHECK": check_mode, "FAKE_CHECK_LOG": str(log)}
-        p, r = self.run_diff(cases, mode, "--kernels", *opts, env=env)
+               "FAKE_CHECK": check_mode, "FAKE_CHECK_LOG": str(log), "FAKE_CHECKER": checker_mode,
+               "FAKE_CHECKER_LOG": str(self.dir / "checker.log")}
+        p, r = self.run_diff(cases, mode, *(["--kernels"] if kernels else []), *opts, env=env)
         return p, r, (json.loads(log.read_text()) if log.exists() else None)
 
     def test_kernels_replays_each_judged_case_with_the_kernels_answer(self):
@@ -305,6 +317,33 @@ class LeanDiff(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIsNone(log)
         self.assertIsNone(r["checkers"])
+
+    def checker_opt(self):
+        return ("--checker", f"{sys.executable} {self.dir / 'checker.py'}")
+
+    def test_an_external_checker_reads_the_export_without_lake_check(self):
+        p, r, log = self.run_kernels(self.sums(), "ok", "ok", "--kernel-sample", "4", *self.checker_opt(), kernels=False)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIsNone(log)  # lake check did not run
+        got = (self.dir / "checker.log").read_text()
+        self.assertEqual(sorted(l.split(" :")[0] for l in got.splitlines() if l.startswith("theorem")),
+                         [f"theorem leanDiff_s{i}" for i in range(1, 5)])
+        self.assertEqual((r["checkers"]["judgement"], list(r["checkers"]["checkers"].values()), r["checkers"]["axioms"]),
+                         ("accepted", ["success"], None))
+
+    def test_an_external_checker_that_does_not_accept_fails_the_run(self):
+        for mode, judgement in [("reject", "failure"), ("decline", "declined"), ("crash", "error: exit 101")]:
+            with self.subTest(mode=mode):
+                p, r, log = self.run_kernels(self.sums(), "ok", "ok", "--kernel-sample", "4", *self.checker_opt(),
+                                             checker_mode=mode)
+                self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+                self.assertIsNotNone(log)  # the bundled checkers ran too, and accepted
+                c = r["checkers"]
+                name, = [k for k in c["checkers"] if "checker.py" in k]
+                self.assertEqual((c["judgement"], c["checkers"][name], c["checkers"]["nanoda"]),
+                                 ("rejected", judgement, "success"))
+                self.assertEqual(list(c["output"]), [name])
+                self.assertIn(f"CHECKER {name}", p.stdout)
 
     def test_protocol_errors_from_the_implementation(self):
         for mode, msg in [("drop:s3", "did not answer"), ("junk", "unexpected line"), ("fail", "exited 3")]:

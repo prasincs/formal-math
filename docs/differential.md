@@ -70,7 +70,8 @@ certificates) in a module, `lake build` it, and import it.
 ## Exit codes and report
 
 - `0`: every case agrees, and the kernel accepted every sampled case.
-- `1`: a disagreement, any kernel verdict other than accepted, or (with `--kernels`) a checker that does not accept.
+- `1`: a disagreement, any kernel verdict other than accepted, or (with `--kernels` or `--checker`) a checker that does
+  not accept.
 - `2`: bad cases, a protocol error, or a Lean error while evaluating; the message names the case.
 
 `--json` writes the counts, each disagreement with its kernel verdict and which side was right, the sample, and the time
@@ -94,6 +95,17 @@ lean_diff.py proj cases.jsonl --header Header.lean --kernels -- python3 impl.py
 
 (`proj` is a copy of `tools/tests/fixtures`, `Header.lean` and `cases.jsonl` are the `even` header and the cases `s1`
 and `e3` from `tools/tests/test_lean_diff.py`, on Lean 4.37.0.) Batch many cases into one run.
+
+`--checker CMD` (repeatable) adds any other checker, such as one from the
+[Lean Kernel Arena](https://arena.lean-lang.org/): it reads the same export on stdin and answers in the arena's
+convention, exit 0 to accept, 1 to reject and 2 to decline. It runs with or without `--kernels`; anything but
+acceptance, a decline included, fails the run. Without `--kernels` no sandbox is involved, so give only checkers you
+trust to run on your machine. With one external checker and no `--kernels`, the same two cases took 21.5 s of a 21.9 s
+run, nearly all of it compiling and exporting:
+
+```
+lean_diff.py proj cases.jsonl --header Header.lean --checker CHECKER_BINARY -- python3 impl.py
+```
 
 ## Generating cases
 
@@ -178,4 +190,6 @@ generator and a fake shrinker. The cases include:
 - generated failures that shrink to the smallest failing case, including past values the generator rejects;
 - a shrinker that writes broken candidates or fails, and a generator that writes junk or rejects everything;
 - `--kernels` with a fake `lake check`: the theorems it receives, a checker that rejects, and a report that is junk or
-  contradicts its exit code.
+  contradicts its exit code;
+- `--checker` with a fake checker: the export it reads, alone and next to `--kernels`, and a rejection, a decline and
+  a crash each failing the run.
